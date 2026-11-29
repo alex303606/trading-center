@@ -1,12 +1,12 @@
 import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import { BinanceConnector } from '../broker/binance.connector.js';
 import { PrismaService } from '../database/prisma.service.js';
 import { breakevenStop, RiskGuardService } from '../risk/risk-guard.service.js';
 import { adxSeries, atrSeries, CandleLike, emaSeries } from '../agents/technical.js';
 
 const FEE_PER_SIDE = 0.001; // 0.1% taker fee per side
 const SLIPPAGE = 0.0005; // 0.05% slippage
-const MIN_ADX = 22;
 const DAILY_LOSS_PCT = 3.5;
 const RR_MIN = 2.5;
 const ROUND_TRIP_FEE = 0.002; // 0.2% for the R:R check
@@ -16,6 +16,7 @@ export interface StrategyParams {
   emaSlow: number;
   stopAtr: number;
   takeAtr: number;
+  minAdx: number;
   riskPct: number;
 }
 
@@ -24,6 +25,7 @@ export const DEFAULT_PARAMS: StrategyParams = {
   emaSlow: 50,
   stopAtr: 2,
   takeAtr: 6,
+  minAdx: 22,
   riskPct: 1,
 };
 
@@ -36,8 +38,20 @@ export function parseParams(raw: unknown): StrategyParams {
     emaSlow: num(p.emaSlow, DEFAULT_PARAMS.emaSlow),
     stopAtr: num(p.stopAtr, DEFAULT_PARAMS.stopAtr),
     takeAtr: num(p.takeAtr, DEFAULT_PARAMS.takeAtr),
+    minAdx: num(p.minAdx, DEFAULT_PARAMS.minAdx),
     riskPct: num(p.riskPct, DEFAULT_PARAMS.riskPct),
   };
+}
+
+export interface BacktestParams {
+  symbol: string;
+  interval?: string;
+  fastEma?: number;
+  slowEma?: number;
+  atrStopMultiplier?: number;
+  atrTakeMultiplier?: number;
+  minAdx?: number;
+  initialBalance?: number;
 }
 
 export interface BacktestTrade {
@@ -161,7 +175,7 @@ export function runBacktest(
       const side: 'LONG' | 'SHORT' | null =
         emaFast[i] > emaSlow[i] ? 'LONG' : emaFast[i] < emaSlow[i] ? 'SHORT' : null;
 
-      if (side && adx[i] > MIN_ADX && atr[i] > 0) {
+      if (side && adx[i] > params.minAdx && atr[i] > 0) {
         const entry = side === 'LONG' ? candle.close * (1 + SLIPPAGE) : candle.close * (1 - SLIPPAGE);
         const stop = side === 'LONG' ? entry - params.stopAtr * atr[i] : entry + params.stopAtr * atr[i];
         const take = side === 'LONG' ? entry + params.takeAtr * atr[i] : entry - params.takeAtr * atr[i];
@@ -205,17 +219,24 @@ export class BacktestingEngine {
   constructor(
     private readonly prisma: PrismaService,
     private readonly riskGuard: RiskGuardService,
+    private readonly broker: BinanceConnector,
   ) {}
 
-  async run(
-    strategyId: string,
-    candles: CandleLike[],
-    initialBalance: number,
-    interval = '1h',
-  ): Promise<BacktestMetrics> {
-    const strategy = await this.prisma.strategy.findUniqueOrThrow({ where: { id: strategyId } });
-    const params = parseParams(strategy.parameters);
-    const { metrics } = runBacktest(candles, params, initialBalance, this.riskGuard);
+  async run(params: BacktestParams): Promise<BacktestMetrics> {
+    const symbol = params.symbol;
+    const interval = params.interval ?? '1h';
+    const initialBalance = params.initialBalance ?? 10_000;
+    const strategyParams: StrategyParams = {
+      emaFast: params.fastEma ?? 20,
+      emaSlow: params.slowEma ?? 50,
+      stopAtr: params.atrStopMultiplier ?? 1.5,
+      takeAtr: params.atrTakeMultiplier ?? 4,
+      minAdx: params.minAdx ?? 22,
+      riskPct: 1,
+    };
+
+    const candles = await this.broker.getCandles(symbol, interval, 1000);
+    const { metrics } = runBacktest(candles, strategyParams, initialBalance, this.riskGuard);
 
     const firstOpenTime = candles[0]?.openTime;
     const lastOpenTime = candles[candles.length - 1]?.openTime;
@@ -224,8 +245,8 @@ export class BacktestingEngine {
 
     await this.prisma.backtestRun.create({
       data: {
-        strategyId,
-        symbol: strategy.symbol ?? 'UNKNOWN',
+        strategyId: null,
+        symbol,
         interval,
         startDate,
         endDate,
@@ -236,7 +257,7 @@ export class BacktestingEngine {
         winRate: metrics.winRate,
         tradeCount: metrics.tradeCount,
         status: 'COMPLETED',
-        parametersSnapshot: params as unknown as Prisma.InputJsonValue,
+        parametersSnapshot: strategyParams as unknown as Prisma.InputJsonValue,
         results: {
           netProfit: metrics.netProfit,
           profitFactor: metrics.profitFactor,

@@ -1,6 +1,7 @@
 import { Prisma } from '@prisma/client';
 import type { NewsSentimentAgent } from '../agents/news-sentiment.agent.js';
 import type { PortfolioOrchestratorAgent } from '../agents/portfolio-orchestrator.agent.js';
+import type { PostTradeReflectorAgent } from '../agents/post-trade-reflector.agent.js';
 import type { BinanceConnector } from '../broker/binance.connector.js';
 import type { PrismaService } from '../database/prisma.service.js';
 import type { MarketNewsService } from '../news/market-news.service.js';
@@ -38,6 +39,7 @@ const makeWorker = () => {
     }),
   };
   const screener = { pickSymbols: vi.fn().mockResolvedValue(['BTCUSDT', 'ETHUSDT']) };
+  const reflector = { reflectOnClosedTrades: vi.fn().mockResolvedValue(0) };
 
   prisma.position.findMany.mockResolvedValue([]);
   prisma.exchangeAccount.update.mockResolvedValue(account);
@@ -55,8 +57,9 @@ const makeWorker = () => {
     orchestrator as unknown as PortfolioOrchestratorAgent,
     riskGuard as unknown as RiskGuardService,
     screener as unknown as MarketScreenerService,
+    reflector as unknown as PostTradeReflectorAgent,
   );
-  return { worker, prisma, broker, newsService, newsAgent, orchestrator, riskGuard, screener };
+  return { worker, prisma, broker, newsService, newsAgent, orchestrator, riskGuard, screener, reflector };
 };
 
 describe('TradingCycleWorker.runCycle', () => {

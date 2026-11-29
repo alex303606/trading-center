@@ -45,7 +45,7 @@ describe('MarketScreenerService.screen', () => {
       { A: 1, B: 5, C: 4, D: 2, E: 1.5, F: 3, LOW: 10 },
     );
 
-    const screened = await service.screen(['A', 'B', 'C', 'D', 'E', 'F', 'LOW']);
+    const screened = await service.screen(['A', 'B', 'C', 'D', 'E', 'F', 'LOW'], 100_000_000);
 
     // LOW is below the 100M volume threshold; the rest ranked by ATR% (B>C>F>D>E>A)
     expect(screened.map((s) => s.symbol)).toEqual(['B', 'C', 'F', 'D', 'E']);

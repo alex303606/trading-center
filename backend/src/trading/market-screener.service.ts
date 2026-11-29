@@ -51,8 +51,8 @@ export class MarketScreenerService {
     return [...new Set([...screened.map((s) => s.symbol), ...open.map((p) => p.symbol)])];
   }
 
-  async screen(universe: string[] = UNIVERSE_SYMBOLS): Promise<ScreenedSymbol[]> {
-    const minVolume = Number(process.env.MIN_QUOTE_VOLUME_USDT ?? DEFAULT_MIN_QUOTE_VOLUME_USDT);
+  async screen(universe: string[] = UNIVERSE_SYMBOLS, minVolume?: number): Promise<ScreenedSymbol[]> {
+    const threshold = minVolume ?? Number(process.env.MIN_QUOTE_VOLUME_USDT ?? DEFAULT_MIN_QUOTE_VOLUME_USDT);
     const scored: ScreenedSymbol[] = [];
 
     for (const symbol of universe) {
@@ -61,7 +61,7 @@ export class MarketScreenerService {
           this.broker.getTicker24h(symbol),
           this.broker.getCandles(symbol, '1h', 100),
         ]);
-        if (ticker.quoteVolume < minVolume) continue;
+        if (ticker.quoteVolume < threshold) continue;
         const last = candles[candles.length - 1];
         if (!last || last.close <= 0) continue;
         const atr = atrSeries(candles, 14);

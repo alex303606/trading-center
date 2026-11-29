@@ -25,7 +25,8 @@ export interface MarketRegime {
 const QUANT_SYSTEM =
   'You are a quantitative trading analyst. Given OHLCV candles and technical metrics, ' +
   'find a trade setup. Respond with JSON only: ' +
-  '{"action":"LONG"|"SHORT"|"HOLD","entryPrice":number,"stopLoss":number,"takeProfit":number,"confidence":number,"reasoning":string}';
+  '{"action":"LONG"|"SHORT"|"HOLD","entryPrice":number,"stopLoss":number,"takeProfit":number,"confidence":number,"reasoning":string}. ' +
+  'The "reasoning" field MUST be written in Russian, concise and clear.';
 
 export function normalizeQuantReport(raw: unknown): QuantReport {
   const r = (raw ?? {}) as Record<string, unknown>;

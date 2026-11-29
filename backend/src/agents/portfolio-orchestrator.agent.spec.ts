@@ -4,7 +4,7 @@ import type { PrismaService } from '../database/prisma.service.js';
 import type { LlmClient } from './llm.client.js';
 import type { NewsSentimentAgent } from './news-sentiment.agent.js';
 import type { QuantAnalystAgent } from './quant-analyst.agent.js';
-import { PortfolioOrchestratorAgent } from './portfolio-orchestrator.agent.js';
+import { enforceSpotOnly, PortfolioOrchestratorAgent } from './portfolio-orchestrator.agent.js';
 
 const CANDLES = [{ open: 100, high: 101, low: 99, close: 100.5, volume: 1 }];
 
@@ -13,6 +13,7 @@ const makeOrchestrator = () => {
     position: { findFirst: vi.fn(), create: vi.fn() },
     exchangeAccount: { findUnique: vi.fn() },
     agentDecisionLog: { create: vi.fn() },
+    agentLesson: { findMany: vi.fn().mockResolvedValue([]) },
   };
   const llm = { completeJson: vi.fn() };
   const quant = { analyze: vi.fn() };
@@ -28,7 +29,69 @@ const makeOrchestrator = () => {
   return { agent, prisma, llm, quant, news, broker };
 };
 
+describe('enforceSpotOnly', () => {
+  it('converts SHORT to HOLD with a marker', () => {
+    const report = enforceSpotOnly({
+      action: 'SHORT',
+      entryPrice: 100,
+      stopLoss: 101,
+      takeProfit: 97,
+      confidence: 0.9,
+      reasoning: 'downtrend',
+    });
+    expect(report.action).toBe('HOLD');
+    expect(report.reasoning).toContain('Короткие позиции (SHORT) отключены в режиме Spot');
+  });
+
+  it('leaves LONG and HOLD unchanged', () => {
+    expect(
+      enforceSpotOnly({ action: 'LONG', entryPrice: 1, stopLoss: 0, takeProfit: 2, confidence: 0.5, reasoning: 'x' }).action,
+    ).toBe('LONG');
+    expect(
+      enforceSpotOnly({ action: 'HOLD', entryPrice: 0, stopLoss: 0, takeProfit: 0, confidence: 0, reasoning: 'x' }).action,
+    ).toBe('HOLD');
+  });
+});
+
 describe('PortfolioOrchestratorAgent.decide', () => {
+  it('forces SHORT to HOLD in Spot mode and places no order', async () => {
+    const { agent, prisma, llm, quant, news, broker } = makeOrchestrator();
+    quant.analyze.mockResolvedValue({ action: 'SHORT', entryPrice: 100, stopLoss: 101, takeProfit: 97, confidence: 0.9, reasoning: 'downtrend' });
+    news.hasVeto.mockResolvedValue(false);
+    prisma.position.findFirst.mockResolvedValue(null);
+    prisma.exchangeAccount.findUnique.mockResolvedValue({ balance: new Prisma.Decimal(1000) });
+    llm.completeJson.mockResolvedValue({ action: 'SHORT', entryPrice: 100, stopLoss: 101, takeProfit: 97, confidence: 0.9, reasoning: 'downtrend' });
+
+    const decision = await agent.decide({ accountId: 'acc1', symbol: 'BTCUSDT', candles: CANDLES });
+
+    expect(decision.action).toBe('HOLD');
+    expect(decision.reasoning).toContain('Короткие позиции (SHORT) отключены в режиме Spot');
+    expect(decision.orderPlaced).toBe(false);
+    expect(broker.placeOrder).not.toHaveBeenCalled();
+  });
+
+  it('passes active lessons into the orchestrator prompt', async () => {
+    const { agent, prisma, llm, quant, news } = makeOrchestrator();
+    quant.analyze.mockResolvedValue({ action: 'HOLD', entryPrice: 0, stopLoss: 0, takeProfit: 0, confidence: 0.2, reasoning: 'wait' });
+    news.hasVeto.mockResolvedValue(false);
+    prisma.position.findFirst.mockResolvedValue(null);
+    prisma.exchangeAccount.findUnique.mockResolvedValue({ balance: new Prisma.Decimal(1000) });
+    prisma.agentLesson.findMany.mockResolvedValue([
+      { lesson: 'Не входить в боковик', severity: 'WARNING', symbol: 'BTCUSDT' },
+      { lesson: 'Держать стоп строго', severity: 'CRITICAL', symbol: null },
+    ]);
+    llm.completeJson.mockResolvedValue({ action: 'HOLD', entryPrice: 0, stopLoss: 0, takeProfit: 0, confidence: 0.2, reasoning: 'wait' });
+
+    await agent.decide({ accountId: 'acc1', symbol: 'BTCUSDT', candles: CANDLES });
+
+    const userPayload = JSON.parse(llm.completeJson.mock.calls[0][1][1].content);
+    expect(userPayload.lessons).toHaveLength(2);
+    expect(userPayload.lessons[0].lesson).toBe('Не входить в боковик');
+    expect(prisma.agentLesson.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { isActive: true, OR: [{ symbol: 'BTCUSDT' }, { symbol: null }] }, take: 7 }),
+    );
+  });
+
   it('logs every decision to AgentDecisionLog', async () => {
     const { agent, prisma, llm, quant, news, broker } = makeOrchestrator();
     quant.analyze.mockResolvedValue({ action: 'HOLD', entryPrice: 0, stopLoss: 0, takeProfit: 0, confidence: 0.2, reasoning: 'wait' });

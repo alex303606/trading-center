@@ -1,7 +1,8 @@
 import type { PrismaService } from '../database/prisma.service.js';
 import { RiskGuardService } from '../risk/risk-guard.service.js';
 import { CandleLike } from '../agents/technical.js';
-import { DEFAULT_PARAMS, runBacktest, shouldBlockDay } from './backtesting.engine.js';
+import type { BinanceConnector } from '../broker/binance.connector.js';
+import { BacktestingEngine, DEFAULT_PARAMS, runBacktest, shouldBlockDay } from './backtesting.engine.js';
 
 const riskGuard = new RiskGuardService({} as unknown as PrismaService);
 
@@ -126,6 +127,16 @@ describe('runBacktest', () => {
     expect(metrics.finalBalance).toBe(1000);
   });
 
+  it('respects the minAdx parameter', () => {
+    const { metrics } = runBacktest(
+      trendCandles(80, 1),
+      { ...DEFAULT_PARAMS, minAdx: 101 },
+      1000,
+      riskGuard,
+    );
+    expect(metrics.tradeCount).toBe(0);
+  });
+
   it('moves the stop to breakeven at +1.5R and survives the reversal', () => {
     const { trades } = runBacktest(breakevenScenario(), DEFAULT_PARAMS, 1000, riskGuard);
     expect(trades).toHaveLength(1);
@@ -150,5 +161,29 @@ describe('shouldBlockDay (daily loss limit)', () => {
   it('does not block below the threshold', () => {
     expect(shouldBlockDay(-34, 1000)).toBe(false);
     expect(shouldBlockDay(10, 1000)).toBe(false);
+  });
+});
+
+describe('BacktestingEngine.run(params)', () => {
+  it('fetches candles, runs and saves a BacktestRun with defaults', async () => {
+    const prisma = { backtestRun: { create: vi.fn().mockResolvedValue({}) } };
+    const broker = { getCandles: vi.fn().mockResolvedValue(trendCandles(80, 1)) };
+    const engine = new BacktestingEngine(
+      prisma as unknown as PrismaService,
+      riskGuard,
+      broker as unknown as BinanceConnector,
+    );
+
+    const metrics = await engine.run({ symbol: 'BTCUSDT', interval: '1h' });
+
+    expect(broker.getCandles).toHaveBeenCalledWith('BTCUSDT', '1h', 1000);
+    expect(metrics.tradeCount).toBeGreaterThan(0);
+
+    const saved = prisma.backtestRun.create.mock.calls[0][0].data;
+    expect(saved.symbol).toBe('BTCUSDT');
+    expect(saved.strategyId).toBeNull();
+    expect(saved.parametersSnapshot).toHaveProperty('minAdx', 22);
+    expect(saved.parametersSnapshot).toHaveProperty('stopAtr', 1.5);
+    expect(saved.parametersSnapshot).toHaveProperty('takeAtr', 4);
   });
 });

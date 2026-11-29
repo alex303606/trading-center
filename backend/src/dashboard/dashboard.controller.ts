@@ -1,5 +1,7 @@
-import { Body, Controller, Get, NotFoundException, Post } from '@nestjs/common';
+import { Body, Controller, Get, NotFoundException, Post, Query } from '@nestjs/common';
 import { Criticality, RiskIncidentType } from '@prisma/client';
+import { BacktestingEngine } from '../backtest/backtesting.engine.js';
+import type { BacktestParams } from '../backtest/backtesting.engine.js';
 import { PrismaService } from '../database/prisma.service.js';
 import { computeDailyLoss } from '../risk/risk-guard.service.js';
 import { MarketScreenerService } from '../trading/market-screener.service.js';
@@ -11,6 +13,7 @@ export class DashboardController {
     private readonly prisma: PrismaService,
     private readonly worker: TradingCycleWorker,
     private readonly screener: MarketScreenerService,
+    private readonly backtestEngine: BacktestingEngine,
   ) {}
 
   @Get('summary')
@@ -53,6 +56,26 @@ export class DashboardController {
     };
   }
 
+  @Get('news')
+  async news(@Query('limit') limit?: string) {
+    const take = Math.min(Math.max(Number(limit) || 20, 1), 100);
+    return this.prisma.marketNews.findMany({
+      orderBy: { publishedAt: 'desc' },
+      take,
+      select: {
+        id: true,
+        source: true,
+        headline: true,
+        url: true,
+        tickers: true,
+        sentiment: true,
+        veto: true,
+        criticality: true,
+        publishedAt: true,
+      },
+    });
+  }
+
   @Get('equity')
   async equity() {
     return this.prisma.equitySnapshot.findMany({
@@ -84,6 +107,20 @@ export class DashboardController {
       orderBy: { createdAt: 'desc' },
       take: 50,
     });
+  }
+
+  @Get('lessons')
+  async lessons() {
+    return this.prisma.agentLesson.findMany({
+      where: { isActive: true },
+      orderBy: { createdAt: 'desc' },
+      take: 50,
+    });
+  }
+
+  @Post('backtests/run')
+  async runBacktest(@Body() body: BacktestParams) {
+    return this.backtestEngine.run(body);
   }
 
   @Post('cycle/trigger')

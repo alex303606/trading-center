@@ -3,6 +3,7 @@ import { Cron } from '@nestjs/schedule';
 import { Prisma } from '@prisma/client';
 import { NewsSentimentAgent } from '../agents/news-sentiment.agent.js';
 import { PortfolioOrchestratorAgent } from '../agents/portfolio-orchestrator.agent.js';
+import { PostTradeReflectorAgent } from '../agents/post-trade-reflector.agent.js';
 import { BinanceConnector } from '../broker/binance.connector.js';
 import { PrismaService } from '../database/prisma.service.js';
 import { MarketNewsService } from '../news/market-news.service.js';
@@ -53,6 +54,7 @@ export class TradingCycleWorker {
     private readonly orchestrator: PortfolioOrchestratorAgent,
     private readonly riskGuard: RiskGuardService,
     private readonly screener: MarketScreenerService,
+    private readonly reflector: PostTradeReflectorAgent,
   ) {}
 
   @Cron('*/5 * * * *')
@@ -87,6 +89,14 @@ export class TradingCycleWorker {
         reconciled = await this.reconcilePositions(account.id);
       } catch {
         // reconciliation is non-fatal
+      }
+
+      if (reconciled > 0) {
+        try {
+          await this.reflector.reflectOnClosedTrades();
+        } catch {
+          // reflection is non-fatal
+        }
       }
 
       try {

@@ -3,17 +3,90 @@ import {
   fetchBacktests,
   fetchDecisions,
   fetchEquity,
+  fetchLessons,
+  fetchNews,
   fetchPositions,
   fetchSummary,
   resetKillSwitch,
+  runBacktest,
   triggerCycle,
 } from './api';
-import type { Backtest, Decision, EquityPoint, PositionRow, Summary, Trade } from './types';
+import type {
+  Backtest,
+  BacktestRunInput,
+  Decision,
+  EquityPoint,
+  Lesson,
+  NewsItem,
+  PositionRow,
+  Summary,
+  Trade,
+} from './types';
 
 const fmt = (value: string | number | null | undefined, digits = 2): string => {
   const n = Number(value ?? 0);
   return Number.isFinite(n) ? n.toFixed(digits) : '—';
 };
+
+const fmtTime = (iso: string): string => {
+  const d = new Date(iso);
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${p(d.getDate())}.${p(d.getMonth() + 1)} ${p(d.getHours())}:${p(d.getMinutes())}`;
+};
+
+const CRIT_LABELS: Record<string, string> = {
+  CRITICAL: 'КРИТИЧНО',
+  HIGH: 'ВЫСОКАЯ',
+  MEDIUM: 'СРЕДНЯЯ',
+  LOW: 'НИЗКАЯ',
+};
+
+const VERDICT_LABELS: Record<string, string> = {
+  LONG: 'ПОКУПКА (LONG)',
+  SHORT: 'ШОРТ (SHORT)',
+  HOLD: 'ОЖИДАНИЕ (HOLD)',
+};
+
+const SIDE_LABELS: Record<string, string> = {
+  BUY: 'ПОКУПКА',
+  SELL: 'ПРОДАЖА',
+};
+
+const AGENT_LABELS: Record<string, string> = {
+  PORTFOLIO_ORCHESTRATOR: 'Оркестратор портфеля',
+  QUANT_ANALYST: 'Квант-аналитик',
+  NEWS_SENTIMENT: 'Сентимент новостей',
+};
+
+const SEVERITY_LABELS: Record<string, string> = {
+  INFO: 'ИНФО',
+  WARNING: 'ПРЕДУПРЕЖДЕНИЕ',
+  CRITICAL: 'КРИТИЧНО',
+};
+
+const ORDER_ERROR_TRANSLATIONS: [RegExp | string, string][] = [
+  [/R:R ([0-9.]+) is below the minimum 2\.5/, 'соотношение R:R ($1) ниже минимума 2.5'],
+  [/risk ([0-9.]+)% is outside the ([0-9.]+)-([0-9.]+)% corridor/, 'риск $1% вне коридора $2–$3%'],
+  [/insufficient margin: ([0-9.]+) > balance ([0-9.]+)/, 'недостаточно маржи: $1 > баланс $2'],
+  [/daily loss limit active.*/, 'активен дневной лимит убытков'],
+  [/Kill-Switch active.*/, 'активен Kill-Switch: новые сделки заблокированы'],
+  ['stopLoss is required', 'стоп-лосс обязателен'],
+  ['stopLoss must be positive', 'стоп-лосс должен быть положительным'],
+  ['LONG stopLoss must be strictly below entry price', 'для ПОКУПКИ стоп-лосс строго ниже цены входа'],
+  ['SHORT stopLoss must be strictly above entry price', 'для ШОРТА стоп-лосс строго выше цены входа'],
+  ['account balance must be positive', 'баланс должен быть положительным'],
+  ['leverage must be positive', 'плечо должно быть положительным'],
+  ['takeProfit is required and must define a valid R:R', 'тейк-профит обязателен'],
+  ['account not found', 'аккаунт не найден'],
+];
+
+function translateOrderError(message: string | null | undefined): string {
+  if (!message) return '';
+  if (!message.startsWith('order rejected by risk guard:')) return message;
+  let text = message.slice('order rejected by risk guard:'.length).trim();
+  for (const [re, repl] of ORDER_ERROR_TRANSLATIONS) text = text.replace(re, repl);
+  return `Заявка отклонена риск-менеджером: ${text}`;
+}
 
 function EquityChart({ points }: { points: EquityPoint[] }) {
   if (points.length < 2) {
@@ -35,7 +108,7 @@ function EquityChart({ points }: { points: EquityPoint[] }) {
     })
     .join(' ');
   return (
-    <svg viewBox={`0 0 ${width} ${height}`} className="chart" role="img" aria-label="Equity curve">
+    <svg viewBox={`0 0 ${width} ${height}`} className="chart" role="img" aria-label="Кривая капитала">
       <polyline points={coords} fill="none" stroke="#22c55e" strokeWidth="2" />
     </svg>
   );
@@ -48,17 +121,32 @@ export default function App() {
   const [trades, setTrades] = useState<Trade[]>([]);
   const [decisions, setDecisions] = useState<Decision[]>([]);
   const [backtests, setBacktests] = useState<Backtest[]>([]);
+  const [news, setNews] = useState<NewsItem[]>([]);
+  const [lessons, setLessons] = useState<Lesson[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [runningBacktest, setRunningBacktest] = useState(false);
+  const [form, setForm] = useState({
+    symbol: 'BTCUSDT',
+    interval: '1h',
+    fastEma: '20',
+    slowEma: '50',
+    atrStop: '1.5',
+    atrTake: '4.0',
+    minAdx: '22',
+    initialBalance: '10000',
+  });
 
   const load = async () => {
     try {
-      const [s, e, p, d, b] = await Promise.all([
+      const [s, e, p, d, b, n, l] = await Promise.all([
         fetchSummary(),
         fetchEquity(),
         fetchPositions(),
         fetchDecisions(),
         fetchBacktests(),
+        fetchNews(),
+        fetchLessons(),
       ]);
       setSummary(s);
       setEquity(e);
@@ -66,6 +154,8 @@ export default function App() {
       setTrades(p.trades);
       setDecisions(d);
       setBacktests(b);
+      setNews(n);
+      setLessons(l);
       setError(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -98,6 +188,26 @@ export default function App() {
     }
   };
 
+  const onSubmitBacktest = async () => {
+    setRunningBacktest(true);
+    try {
+      const params: BacktestRunInput = {
+        symbol: form.symbol,
+        interval: form.interval,
+        fastEma: Number(form.fastEma),
+        slowEma: Number(form.slowEma),
+        atrStopMultiplier: Number(form.atrStop),
+        atrTakeMultiplier: Number(form.atrTake),
+        minAdx: Number(form.minAdx),
+        initialBalance: Number(form.initialBalance),
+      };
+      await runBacktest(params);
+      await load();
+    } finally {
+      setRunningBacktest(false);
+    }
+  };
+
   const drawdown = Number(summary?.risk.drawdownPct ?? 0);
   const drawdownPct = Math.min(100, Math.max(0, (drawdown / 15) * 100));
   const dailyLoss = Number(summary?.dailyLossPct ?? 0);
@@ -106,7 +216,7 @@ export default function App() {
   return (
     <main className="app">
       <header className="header">
-        <h1>Trading Control Center</h1>
+        <h1>Центр управления трейдингом</h1>
         {error ? <div className="error">Бэкенд недоступен: {error}</div> : null}
       </header>
 
@@ -140,8 +250,8 @@ export default function App() {
           <span className="value">{summary?.risk.killSwitchActive ? 'АКТИВЕН' : 'выключен'}</span>
         </div>
         <div className={`stat badge ${summary?.newsVetoActive ? 'warn' : 'ok'}`}>
-          <span className="label">News veto</span>
-          <span className="value">{summary?.newsVetoActive ? 'ЗАПРЕТ' : 'чисто'}</span>
+          <span className="label">Новостной фильтр</span>
+          <span className="value">{summary?.newsVetoActive ? 'ЗАПРЕТ (VETO)' : 'чисто'}</span>
         </div>
         <div className="stat">
           <span className="label">Позиции</span>
@@ -151,7 +261,7 @@ export default function App() {
         </div>
         <div className="stat">
           <span className="label">Воркер</span>
-          <span className="value">{summary?.worker.isRunning ? 'работает…' : 'idle'}</span>
+          <span className="value">{summary?.worker.isRunning ? 'работает…' : 'ожидание'}</span>
           <span className="muted">
             {summary?.worker.lastRunAt
               ? new Date(summary.worker.lastRunAt).toLocaleTimeString()
@@ -174,7 +284,7 @@ export default function App() {
 
       <section className="grid">
         <div className="panel">
-          <h2>Equity Curve</h2>
+          <h2>Кривая капитала</h2>
           <EquityChart points={equity} />
         </div>
         <div className="panel">
@@ -185,19 +295,19 @@ export default function App() {
             <table>
               <thead>
                 <tr>
-                  <th>Symbol</th>
-                  <th>Side</th>
-                  <th>Qty</th>
-                  <th>Entry</th>
-                  <th>Stop</th>
-                  <th>Take</th>
+                  <th>Пара</th>
+                  <th>Сторона</th>
+                  <th>Кол-во</th>
+                  <th>Вход</th>
+                  <th>Стоп-лосс</th>
+                  <th>Тейк-профит</th>
                 </tr>
               </thead>
               <tbody>
                 {positions.map((p) => (
                   <tr key={p.id}>
                     <td>{p.symbol}</td>
-                    <td className={p.side === 'BUY' ? 'long' : 'short'}>{p.side}</td>
+                    <td className={p.side === 'BUY' ? 'long' : 'short'}>{SIDE_LABELS[p.side] ?? p.side}</td>
                     <td>{fmt(p.quantity, 6)}</td>
                     <td>{fmt(p.entryPrice)}</td>
                     <td>{fmt(p.stopLoss)}</td>
@@ -215,18 +325,18 @@ export default function App() {
             <table>
               <thead>
                 <tr>
-                  <th>Symbol</th>
-                  <th>Side</th>
+                  <th>Пара</th>
+                  <th>Сторона</th>
                   <th>PnL</th>
                   <th>PnL %</th>
-                  <th>Closed</th>
+                  <th>Закрыта</th>
                 </tr>
               </thead>
               <tbody>
                 {trades.map((t) => (
                   <tr key={t.id}>
                     <td>{t.symbol}</td>
-                    <td className={t.side === 'BUY' ? 'long' : 'short'}>{t.side}</td>
+                    <td className={t.side === 'BUY' ? 'long' : 'short'}>{SIDE_LABELS[t.side] ?? t.side}</td>
                     <td className={Number(t.netProfit) >= 0 ? 'pos' : 'neg'}>{fmt(t.netProfit)}</td>
                     <td className={Number(t.pnlPct) >= 0 ? 'pos' : 'neg'}>{fmt(t.pnlPct)}%</td>
                     <td>{new Date(t.closedAt).toLocaleString()}</td>
@@ -239,7 +349,7 @@ export default function App() {
       </section>
 
       <section className="panel">
-        <h2>AI Trading Journal</h2>
+        <h2>Журнал решений ИИ</h2>
         {decisions.length === 0 ? (
           <div className="muted">Пока нет решений ИИ</div>
         ) : (
@@ -247,21 +357,38 @@ export default function App() {
             {decisions.map((d) => (
               <li key={d.id} className="entry">
                 <div className="head">
-                  <span className={`verdict ${d.verdict.toLowerCase()}`}>{d.verdict}</span>
+                  <span className={`verdict ${d.verdict.toLowerCase()}`}>
+                    {VERDICT_LABELS[d.verdict] ?? d.verdict}
+                  </span>
                   <span className="symbol">{d.symbol ?? '—'}</span>
-                  <span className="agent">{d.agent}</span>
+                  <span className="agent">{AGENT_LABELS[d.agent] ?? d.agent}</span>
                   <span className="conf">
-                    conf {d.confidence != null ? `${fmt(d.confidence * 100, 0)}%` : '—'}
+                    уверенность {d.confidence != null ? `${fmt(d.confidence * 100, 0)}%` : '—'}
                   </span>
                   <span className="time">{new Date(d.createdAt).toLocaleString()}</span>
                 </div>
                 {d.output?.orderError ? (
-                  <div className="order-error">⚠ {d.output.orderError}</div>
+                  <div className="order-error">⚠ {translateOrderError(d.output.orderError)}</div>
                 ) : null}
                 <details>
-                  <summary>reasoning</summary>
+                  <summary>обоснование</summary>
                   <p className="muted">{d.reasoning ?? '—'}</p>
                 </details>
+              </li>
+            ))}
+          </ul>
+        )}
+
+        <h3>Уроки самообучения ИИ</h3>
+        {lessons.length === 0 ? (
+          <div className="muted">Пока нет уроков</div>
+        ) : (
+          <ul className="lessons">
+            {lessons.map((l) => (
+              <li key={l.id} className={`lesson sev-${l.severity.toLowerCase()}`}>
+                <span className="sev">{SEVERITY_LABELS[l.severity] ?? l.severity}</span>
+                <span className="lesson-text">{l.lesson}</span>
+                <span className="lesson-symbol">{l.symbol ?? 'общий рынок'}</span>
               </li>
             ))}
           </ul>
@@ -269,19 +396,58 @@ export default function App() {
       </section>
 
       <section className="panel">
-        <h2>Backtests</h2>
+        <h2>Тесты стратегий</h2>
+        <div className="strategy-form">
+          <select value={form.symbol} onChange={(e) => setForm({ ...form, symbol: e.target.value })}>
+            {['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'AVAXUSDT', 'LINKUSDT'].map((s) => (
+              <option key={s} value={s}>{s}</option>
+            ))}
+          </select>
+          <select value={form.interval} onChange={(e) => setForm({ ...form, interval: e.target.value })}>
+            {['15m', '1h', '4h'].map((i) => (
+              <option key={i} value={i}>{i}</option>
+            ))}
+          </select>
+          <label>
+            Быстрая EMA
+            <input type="number" value={form.fastEma} onChange={(e) => setForm({ ...form, fastEma: e.target.value })} />
+          </label>
+          <label>
+            Медленная EMA
+            <input type="number" value={form.slowEma} onChange={(e) => setForm({ ...form, slowEma: e.target.value })} />
+          </label>
+          <label>
+            Стоп (× ATR)
+            <input type="number" step="0.1" value={form.atrStop} onChange={(e) => setForm({ ...form, atrStop: e.target.value })} />
+          </label>
+          <label>
+            Тейк (× ATR)
+            <input type="number" step="0.1" value={form.atrTake} onChange={(e) => setForm({ ...form, atrTake: e.target.value })} />
+          </label>
+          <label>
+            Мин. сила тренда (ADX)
+            <input type="number" value={form.minAdx} onChange={(e) => setForm({ ...form, minAdx: e.target.value })} />
+          </label>
+          <label>
+            Депозит
+            <input type="number" value={form.initialBalance} onChange={(e) => setForm({ ...form, initialBalance: e.target.value })} />
+          </label>
+          <button onClick={onSubmitBacktest} disabled={runningBacktest}>
+            {runningBacktest ? 'Тестируем…' : 'Запустить тест на истории'}
+          </button>
+        </div>
         {backtests.length === 0 ? (
           <div className="muted">Нет прогонов бэктеста</div>
         ) : (
           <table>
             <thead>
               <tr>
-                <th>Symbol</th>
-                <th>Trades</th>
-                <th>WinRate</th>
-                <th>Profit Factor</th>
-                <th>Max DD</th>
-                <th>Net Profit</th>
+                <th>Пара</th>
+                <th>Сделки</th>
+                <th>Винрейт</th>
+                <th>Профит-фактор</th>
+                <th>Макс. просадка</th>
+                <th>Чистая прибыль</th>
               </tr>
             </thead>
             <tbody>
@@ -303,6 +469,36 @@ export default function App() {
               ))}
             </tbody>
           </table>
+        )}
+      </section>
+
+      <section className="panel">
+        <h2>Лента новостей рынка</h2>
+        {news.length === 0 ? (
+          <div className="muted">Нет новостей</div>
+        ) : (
+          <ul className="news-list">
+            {news.slice(0, 20).map((item) => {
+              const s = item.sentiment;
+              const sentCls = s == null || s === 0 ? 'neutral' : s > 0 ? 'pos' : 'neg';
+              return (
+                <li key={item.id} className="news-item">
+                  <span className="news-time">{fmtTime(item.publishedAt)}</span>
+                  <span className={`crit crit-${item.criticality.toLowerCase()}`}>
+                    {CRIT_LABELS[item.criticality] ?? item.criticality}
+                  </span>
+                  {item.veto ? <span className="veto-badge">ЗАПРЕТ (VETO)</span> : null}
+                  <span className={`sent ${sentCls}`}>
+                    {s == null ? '—' : `${s > 0 ? '+' : ''}${s.toFixed(2)}`}
+                  </span>
+                  <a href={item.url} target="_blank" rel="noopener noreferrer">
+                    {item.headline}
+                  </a>
+                  <span className="news-tickers">{item.tickers.join(', ')}</span>
+                </li>
+              );
+            })}
+          </ul>
         )}
       </section>
     </main>

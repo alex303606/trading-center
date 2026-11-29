@@ -57,3 +57,36 @@ export interface Backtest {
   results: { netProfit?: number; profitFactor?: number } | null;
   createdAt: string;
 }
+
+export interface NewsItem {
+  id: string;
+  source: string;
+  headline: string;
+  url: string;
+  tickers: string[];
+  sentiment: number | null;
+  veto: boolean;
+  criticality: string;
+  publishedAt: string;
+}
+
+export interface Lesson {
+  id: string;
+  symbol: string | null;
+  lesson: string;
+  severity: string;
+  sourceTradeId: string | null;
+  isActive: boolean;
+  createdAt: string;
+}
+
+export interface BacktestRunInput {
+  symbol: string;
+  interval: string;
+  fastEma: number;
+  slowEma: number;
+  atrStopMultiplier: number;
+  atrTakeMultiplier: number;
+  minAdx: number;
+  initialBalance: number;
+}

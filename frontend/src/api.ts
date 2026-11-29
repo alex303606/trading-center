@@ -1,6 +1,16 @@
-import type { Backtest, Decision, EquityPoint, PositionRow, Summary, Trade } from './types';
+import type {
+  Backtest,
+  BacktestRunInput,
+  Decision,
+  EquityPoint,
+  Lesson,
+  NewsItem,
+  PositionRow,
+  Summary,
+  Trade,
+} from './types';
 
-const BASE = '/api/dashboard';
+const BASE = `${import.meta.env.VITE_API_URL ?? ''}/api/dashboard`;
 
 async function get<T>(path: string): Promise<T> {
   const res = await fetch(`${BASE}${path}`);
@@ -13,6 +23,8 @@ export const fetchEquity = () => get<EquityPoint[]>('/equity');
 export const fetchPositions = () => get<{ positions: PositionRow[]; trades: Trade[] }>('/positions');
 export const fetchDecisions = () => get<Decision[]>('/decisions');
 export const fetchBacktests = () => get<Backtest[]>('/backtests');
+export const fetchNews = () => get<NewsItem[]>('/news');
+export const fetchLessons = () => get<Lesson[]>('/lessons');
 
 async function post(path: string, body?: unknown): Promise<unknown> {
   const res = await fetch(`${BASE}${path}`, {
@@ -26,3 +38,4 @@ async function post(path: string, body?: unknown): Promise<unknown> {
 
 export const triggerCycle = (symbol = 'BTCUSDT') => post('/cycle/trigger', { symbol });
 export const resetKillSwitch = () => post('/kill-switch/reset');
+export const runBacktest = (params: BacktestRunInput) => post('/backtests/run', params);

@@ -155,7 +155,7 @@ model Strategy {
 
 model BacktestRun {
   id                 String         @id @default(uuid())
-  strategyId         String
+  strategyId         String?
   symbol             String
   interval           String
   startDate          DateTime
@@ -172,7 +172,7 @@ model BacktestRun {
   createdAt          DateTime       @default(now())
   finishedAt         DateTime?
 
-  strategy Strategy @relation(fields: [strategyId], references: [id], onDelete: Cascade)
+  strategy Strategy? @relation(fields: [strategyId], references: [id], onDelete: Cascade)
 
   @@index([strategyId])
 }
@@ -333,4 +333,16 @@ model AgentDecisionLog {
   news  MarketNews? @relation(fields: [newsId], references: [id])
 
   @@index([agent, createdAt])
+}
+
+model AgentLesson {
+  id            String   @id @default(uuid())
+  symbol        String?
+  lesson        String
+  severity      String
+  sourceTradeId String?
+  isActive      Boolean  @default(true)
+  createdAt     DateTime @default(now())
+
+  @@index([isActive, createdAt])
 }

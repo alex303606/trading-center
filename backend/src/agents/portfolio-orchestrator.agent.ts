@@ -23,9 +23,23 @@ export interface OrchestratorDecision extends QuantReport {
 }
 
 const ORCH_SYSTEM =
-  'You are the portfolio orchestrator. Given the quant report, news veto flag, open position and balance, ' +
-  'decide the final action. Respond with JSON only: ' +
-  '{"action":"LONG"|"SHORT"|"HOLD","entryPrice":number,"stopLoss":number,"takeProfit":number,"confidence":number,"reasoning":string}';
+  'You are the portfolio orchestrator. Trading is SPOT ONLY (no margin, no short selling): ' +
+  'you may decide LONG (buy on a confirmed bullish setup with R:R >= 2.5) or HOLD. ' +
+  'SHORT is strictly forbidden. Consider the "lessons" (past-trade rules) when deciding. ' +
+  'Respond with JSON only: ' +
+  '{"action":"LONG"|"HOLD","entryPrice":number,"stopLoss":number,"takeProfit":number,"confidence":number,"reasoning":string}. ' +
+  'The "reasoning" field MUST be written in Russian, concise and clear.';
+
+export function enforceSpotOnly(report: QuantReport): QuantReport {
+  if (report.action === 'SHORT') {
+    return {
+      ...report,
+      action: 'HOLD',
+      reasoning: `${report.reasoning} [Короткие позиции (SHORT) отключены в режиме Spot]`.trim(),
+    };
+  }
+  return report;
+}
 
 function sizePosition(balance: number, entryPrice: number, stopLoss: number): number {
   const perUnit = Math.abs(entryPrice - stopLoss);
@@ -54,6 +68,12 @@ export class PortfolioOrchestratorAgent {
     const account = await this.prisma.exchangeAccount.findUnique({ where: { id: input.accountId } });
     const balance = account?.balance?.toString() ?? '0';
 
+    const lessons = await this.prisma.agentLesson.findMany({
+      where: { isActive: true, OR: [{ symbol: input.symbol }, { symbol: null }] },
+      orderBy: { createdAt: 'desc' },
+      take: 7,
+    });
+
     const raw = await this.llm.completeJson<unknown>(this.model, [
       { role: 'system', content: ORCH_SYSTEM },
       {
@@ -64,10 +84,11 @@ export class PortfolioOrchestratorAgent {
           newsVeto,
           hasOpenPosition: Boolean(position),
           balance,
+          lessons: lessons.map((l) => ({ lesson: l.lesson, severity: l.severity, symbol: l.symbol })),
         }),
       },
     ]);
-    const decision = normalizeQuantReport(raw);
+    const decision = enforceSpotOnly(normalizeQuantReport(raw));
 
     let orderPlaced = false;
     let orderError: string | null = null;
