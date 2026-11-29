@@ -1,4 +1,4 @@
-import { Body, Controller, Get, NotFoundException, Optional, Post, Query } from '@nestjs/common';
+import { Body, Controller, Delete, Get, NotFoundException, Optional, Post, Query } from '@nestjs/common';
 import { Criticality, RiskIncidentType } from '@prisma/client';
 import { BacktestingEngine } from '../backtest/backtesting.engine.js';
 import type { BacktestParams } from '../backtest/backtesting.engine.js';
@@ -129,6 +129,12 @@ export class DashboardController {
   async testTelegram() {
     await this.telegram?.send('✅ Связь с Центром управления трейдингом установлена');
     return { ok: true };
+  }
+
+  @Delete('backtests')
+  async clearBacktests() {
+    const result = await this.prisma.backtestRun.deleteMany({});
+    return { deleted: result.count };
   }
 
   @Post('cycle/trigger')

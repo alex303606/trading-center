@@ -17,7 +17,7 @@ const makeController = () => {
     trade: { findMany: vi.fn() },
     agentDecisionLog: { findMany: vi.fn() },
     agentLesson: { findMany: vi.fn() },
-    backtestRun: { findMany: vi.fn() },
+    backtestRun: { findMany: vi.fn(), deleteMany: vi.fn() },
     riskIncident: { create: vi.fn() },
   };
   prisma.trade.findMany.mockResolvedValue([]);
@@ -204,6 +204,16 @@ describe('DashboardController.lessons and backtests/run', () => {
     await controller.runBacktest(body);
 
     expect(backtestEngine.run).toHaveBeenCalledWith(body);
+  });
+
+  it('deletes all backtest runs', async () => {
+    const { controller, prisma } = makeController();
+    prisma.backtestRun.deleteMany.mockResolvedValue({ count: 3 });
+
+    const result = await controller.clearBacktests();
+
+    expect(result).toEqual({ deleted: 3 });
+    expect(prisma.backtestRun.deleteMany).toHaveBeenCalledTimes(1);
   });
 });
 

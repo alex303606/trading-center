@@ -169,6 +169,17 @@ button:disabled {
   cursor: not-allowed;
 }
 
+button.secondary {
+  background: transparent;
+  border: 1px solid var(--border);
+  color: var(--muted);
+}
+
+button.secondary:hover:not(:disabled) {
+  border-color: var(--red);
+  color: #fca5a5;
+}
+
 .chart {
   width: 100%;
   height: auto;
@@ -215,10 +226,12 @@ th {
 .journal {
   list-style: none;
   margin: 0;
-  padding: 0;
+  padding: 0 4px 0 0;
   display: flex;
   flex-direction: column;
   gap: 8px;
+  max-height: 420px;
+  overflow-y: auto;
 }
 
 .journal .entry {
@@ -293,10 +306,12 @@ details p {
 .news-list {
   list-style: none;
   margin: 0;
-  padding: 0;
+  padding: 0 4px 0 0;
   display: flex;
   flex-direction: column;
   gap: 6px;
+  max-height: 340px;
+  overflow-y: auto;
 }
 
 .news-item {

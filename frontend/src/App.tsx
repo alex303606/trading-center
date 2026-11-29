@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import {
+  clearBacktests,
   fetchBacktests,
   fetchDecisions,
   fetchEquity,
@@ -127,6 +128,7 @@ export default function App() {
   const [busy, setBusy] = useState(false);
   const [isTriggering, setIsTriggering] = useState(false);
   const [runningBacktest, setRunningBacktest] = useState(false);
+  const [clearingBacktests, setClearingBacktests] = useState(false);
   const [form, setForm] = useState({
     symbol: 'BTCUSDT',
     interval: '1h',
@@ -206,6 +208,16 @@ export default function App() {
       await load();
     } finally {
       setRunningBacktest(false);
+    }
+  };
+
+  const onClearBacktests = async () => {
+    setClearingBacktests(true);
+    try {
+      await clearBacktests();
+      setBacktests([]);
+    } finally {
+      setClearingBacktests(false);
     }
   };
 
@@ -438,6 +450,13 @@ export default function App() {
           </label>
           <button onClick={onSubmitBacktest} disabled={runningBacktest}>
             {runningBacktest ? 'Тестируем…' : 'Запустить тест на истории'}
+          </button>
+          <button
+            className="secondary"
+            onClick={onClearBacktests}
+            disabled={backtests.length === 0 || clearingBacktests}
+          >
+            {clearingBacktests ? 'Очищаем…' : 'Очистить'}
           </button>
         </div>
         {backtests.length === 0 ? (

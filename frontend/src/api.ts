@@ -36,6 +36,13 @@ async function post(path: string, body?: unknown): Promise<unknown> {
   return res.json();
 }
 
+async function del(path: string): Promise<unknown> {
+  const res = await fetch(`${BASE}${path}`, { method: 'DELETE' });
+  if (!res.ok) throw new Error(`API ${res.status} ${res.statusText}`);
+  return res.json();
+}
+
 export const triggerCycle = (symbol = 'BTCUSDT') => post('/cycle/trigger', { symbol });
 export const resetKillSwitch = () => post('/kill-switch/reset');
 export const runBacktest = (params: BacktestRunInput) => post('/backtests/run', params);
+export const clearBacktests = () => del('/backtests');
