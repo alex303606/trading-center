@@ -39,11 +39,39 @@ export interface BrokerOrder {
   orderId: string;
   symbol: string;
   status: string;
+  ocoPlaced?: boolean;
+  ocoError?: string | null;
+}
+
+export interface BrokerOcoInput {
+  symbol: string;
+  side: TradeSide;
+  quantity: number;
+  stopLoss: number;
+  takeProfit: number;
+}
+
+export interface BrokerTrade {
+  price: number;
+  quantity: number;
+  commission: number;
+  commissionAsset: string;
+  time: number;
+  isBuyer: boolean;
+}
+
+export interface BrokerTicker {
+  symbol: string;
+  quoteVolume: number;
+  lastPrice: number;
 }
 
 export interface IBrokerConnector {
   getBalance(asset?: string): Promise<BrokerBalance[]>;
   getCandles(symbol: string, interval: string, limit?: number): Promise<BrokerCandle[]>;
   getOpenPositions(): Promise<BrokerPosition[]>;
+  getRecentTrades(symbol: string, startTime?: number): Promise<BrokerTrade[]>;
+  getTicker24h(symbol: string): Promise<BrokerTicker>;
   placeOrder(input: BrokerPlaceOrderInput): Promise<BrokerOrder>;
+  placeOcoOrder(input: BrokerOcoInput): Promise<unknown>;
 }

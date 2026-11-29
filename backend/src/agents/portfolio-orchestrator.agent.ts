@@ -13,6 +13,7 @@ export interface OrchestratorInput {
   accountId: string;
   symbol: string;
   candles: CandleLike[];
+  candles4h?: CandleLike[];
 }
 
 export interface OrchestratorDecision extends QuantReport {
@@ -45,7 +46,7 @@ export class PortfolioOrchestratorAgent {
   ) {}
 
   async decide(input: OrchestratorInput): Promise<OrchestratorDecision> {
-    const quantReport = await this.quant.analyze(input.symbol, input.candles);
+    const quantReport = await this.quant.analyze(input.symbol, input.candles, input.candles4h);
     const newsVeto = await this.news.hasVeto();
     const position = await this.prisma.position.findFirst({
       where: { symbol: input.symbol, status: 'OPEN' },
@@ -71,18 +72,31 @@ export class PortfolioOrchestratorAgent {
     let orderPlaced = false;
     let orderError: string | null = null;
     if (!newsVeto && decision.action !== 'HOLD' && !position) {
+      const quantity = sizePosition(Number(balance), decision.entryPrice, decision.stopLoss);
       try {
         await this.broker.placeOrder({
           accountId: input.accountId,
           symbol: input.symbol,
           side: decision.action,
           type: 'MARKET',
-          quantity: sizePosition(Number(balance), decision.entryPrice, decision.stopLoss),
+          quantity,
           entryPrice: decision.entryPrice,
           stopLoss: decision.stopLoss,
           takeProfit: decision.takeProfit,
         });
         orderPlaced = true;
+        await this.prisma.position.create({
+          data: {
+            exchangeAccountId: input.accountId,
+            symbol: input.symbol,
+            side: decision.action === 'LONG' ? 'BUY' : 'SELL',
+            quantity,
+            entryPrice: decision.entryPrice,
+            stopLoss: decision.stopLoss,
+            takeProfit: decision.takeProfit,
+            status: 'OPEN',
+          },
+        });
       } catch (error) {
         orderError = error instanceof Error ? error.message : String(error);
       }

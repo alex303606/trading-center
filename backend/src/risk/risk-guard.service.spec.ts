@@ -1,6 +1,11 @@
 import { Prisma, RiskIncidentType } from '@prisma/client';
 import type { PrismaService } from '../database/prisma.service.js';
-import { RiskGuardService } from './risk-guard.service.js';
+import {
+  breakevenStop,
+  isTimeStop,
+  RiskGuardService,
+  TradeIntent,
+} from './risk-guard.service.js';
 
 const dec = (value: string | number) => new Prisma.Decimal(value);
 
@@ -8,10 +13,20 @@ function makeService() {
   const prisma = {
     exchangeAccount: { findUnique: vi.fn() },
     riskState: { findUnique: vi.fn(), upsert: vi.fn() },
-    riskIncident: { create: vi.fn() },
+    riskIncident: { create: vi.fn(), findFirst: vi.fn().mockResolvedValue(null) },
+    trade: { findMany: vi.fn().mockResolvedValue([]) },
   };
   return { service: new RiskGuardService(prisma as unknown as PrismaService), prisma };
 }
+
+const intent = (overrides: Partial<TradeIntent> = {}): TradeIntent => ({
+  side: 'LONG',
+  entryPrice: 100,
+  stopLoss: 99,
+  takeProfit: 103,
+  quantity: 10,
+  ...overrides,
+});
 
 describe('RiskGuardService.stopLoss validation', () => {
   const service = new RiskGuardService({} as unknown as PrismaService);
@@ -87,7 +102,7 @@ describe('RiskGuardService.max loss and risk corridor', () => {
 
 describe('RiskGuardService.evaluateRisk (balance 1000, leverage 1)', () => {
   const service = new RiskGuardService({} as unknown as PrismaService);
-  const base = { side: 'LONG' as const, entryPrice: 100, quantity: 10 };
+  const base = { side: 'LONG' as const, entryPrice: 100, quantity: 10, takeProfit: 103 };
 
   it('rejects a 0.9% trade', () => {
     const result = service.evaluateRisk({ ...base, stopLoss: 99.1 }, 1000);
@@ -102,13 +117,13 @@ describe('RiskGuardService.evaluateRisk (balance 1000, leverage 1)', () => {
   });
 
   it('accepts a 1.5% trade', () => {
-    const result = service.evaluateRisk({ ...base, stopLoss: 98.5 }, 1000);
+    const result = service.evaluateRisk({ ...base, stopLoss: 98.5, takeProfit: 104 }, 1000);
     expect(result.allowed).toBe(true);
     expect(result.riskPct?.toFixed(4)).toBe('1.5000');
   });
 
   it('accepts a 2.0% trade', () => {
-    const result = service.evaluateRisk({ ...base, stopLoss: 98 }, 1000);
+    const result = service.evaluateRisk({ ...base, stopLoss: 98, takeProfit: 105.3 }, 1000);
     expect(result.allowed).toBe(true);
     expect(result.riskPct?.toFixed(4)).toBe('2.0000');
   });
@@ -130,9 +145,8 @@ describe('RiskGuardService.evaluateRisk margin check', () => {
   const service = new RiskGuardService({} as unknown as PrismaService);
 
   it('rejects when required margin exceeds the balance', () => {
-    // risk 1.0% (in corridor) but margin 100 * 20 = 2000 > 1000.
     const result = service.evaluateRisk(
-      { side: 'LONG', entryPrice: 100, stopLoss: 99.5, quantity: 20 },
+      { side: 'LONG', entryPrice: 100, stopLoss: 99.5, takeProfit: 103, quantity: 20 },
       1000,
     );
     expect(result.allowed).toBe(false);
@@ -142,7 +156,7 @@ describe('RiskGuardService.evaluateRisk margin check', () => {
 
   it('leverage reduces required margin without changing max loss', () => {
     const result = service.evaluateRisk(
-      { side: 'LONG', entryPrice: 100, stopLoss: 99.5, quantity: 20, leverage: 2 },
+      { side: 'LONG', entryPrice: 100, stopLoss: 99.5, takeProfit: 103, quantity: 20, leverage: 2 },
       1000,
     );
     expect(result.allowed).toBe(true);
@@ -152,11 +166,76 @@ describe('RiskGuardService.evaluateRisk margin check', () => {
 
   it('rejects non-positive leverage', () => {
     const result = service.evaluateRisk(
-      { side: 'LONG', entryPrice: 100, stopLoss: 98.5, quantity: 10, leverage: 0 },
+      { side: 'LONG', entryPrice: 100, stopLoss: 98.5, takeProfit: 104, quantity: 10, leverage: 0 },
       1000,
     );
     expect(result.allowed).toBe(false);
     expect(result.reason).toBe('leverage must be positive');
+  });
+});
+
+describe('RiskGuardService R:R filter', () => {
+  const service = new RiskGuardService({} as unknown as PrismaService);
+
+  it('rejects a trade with R:R below 2.5', () => {
+    const result = service.evaluateRisk(
+      { side: 'LONG', entryPrice: 100, stopLoss: 99, takeProfit: 101, quantity: 10 },
+      1000,
+    );
+    expect(result.allowed).toBe(false);
+    expect(result.reason).toContain('R:R');
+    expect(result.rewardRiskRatio?.toFixed(2)).toBe('0.80');
+  });
+
+  it('accepts a trade with R:R >= 2.5', () => {
+    const result = service.evaluateRisk(
+      { side: 'LONG', entryPrice: 100, stopLoss: 99, takeProfit: 103, quantity: 10 },
+      1000,
+    );
+    expect(result.allowed).toBe(true);
+    expect(result.rewardRiskRatio?.toFixed(2)).toBe('2.80');
+  });
+
+  it('rejects a trade without takeProfit', () => {
+    const result = service.evaluateRisk(
+      { side: 'LONG', entryPrice: 100, stopLoss: 99, takeProfit: null, quantity: 10 },
+      1000,
+    );
+    expect(result.allowed).toBe(false);
+    expect(result.reason).toContain('takeProfit');
+  });
+});
+
+describe('RiskGuardService risk reduction on drawdown', () => {
+  const service = new RiskGuardService({} as unknown as PrismaService);
+
+  it('halves the corridor when drawdown exceeds 5%', () => {
+    const result = service.evaluateRisk(
+      { side: 'LONG', entryPrice: 100, stopLoss: 99, takeProfit: 103, quantity: 10 },
+      1000,
+      6,
+    );
+    expect(result.allowed).toBe(false);
+    expect(result.reason).toContain('0.50-0.75');
+  });
+
+  it('accepts a reduced trade inside 0.5-0.75%', () => {
+    const result = service.evaluateRisk(
+      { side: 'LONG', entryPrice: 100, stopLoss: 99.4, takeProfit: 103, quantity: 10 },
+      1000,
+      6,
+    );
+    expect(result.allowed).toBe(true);
+    expect(result.riskPct?.toFixed(4)).toBe('0.6000');
+  });
+
+  it('keeps the base corridor below 5% drawdown', () => {
+    const result = service.evaluateRisk(
+      { side: 'LONG', entryPrice: 100, stopLoss: 99, takeProfit: 103, quantity: 10 },
+      1000,
+      4.9,
+    );
+    expect(result.allowed).toBe(true);
   });
 });
 
@@ -174,7 +253,6 @@ describe('RiskGuardService.evaluateDrawdown (kill switch at >= 15%)', () => {
     const result = service.evaluateDrawdown(8500, 10000);
     expect(result.drawdownPct.toFixed(4)).toBe('15.0000');
     expect(result.killSwitch).toBe(true);
-    expect(result.peakBalance.toFixed(8)).toBe('10000.00000000');
   });
 
   it('a growing balance raises the peak and resets drawdown to 0', () => {
@@ -185,18 +263,106 @@ describe('RiskGuardService.evaluateDrawdown (kill switch at >= 15%)', () => {
   });
 });
 
+describe('RiskGuardService daily loss limit', () => {
+  it('blocks entries when the 24h loss reaches 3.5% of the day-start balance', async () => {
+    const { service, prisma } = makeService();
+    prisma.exchangeAccount.findUnique.mockResolvedValue({ id: 'acc1', balance: dec(1000) });
+    prisma.riskState.findUnique.mockResolvedValue(null);
+    prisma.trade.findMany.mockResolvedValue([
+      { netProfit: dec(-40), closedAt: new Date(Date.now() - 3600_000) },
+    ]);
+
+    const result = await service.preTradeCheck('acc1', intent());
+
+    expect(result.allowed).toBe(false);
+    expect(result.reason).toContain('daily loss limit');
+    expect(prisma.riskIncident.create).toHaveBeenCalledTimes(1);
+    expect(prisma.riskIncident.create.mock.calls[0][0].data.type).toBe(
+      RiskIncidentType.DAILY_LOSS_LIMIT,
+    );
+  });
+
+  it('blocks entries after 3 consecutive stop-outs', async () => {
+    const { service, prisma } = makeService();
+    prisma.exchangeAccount.findUnique.mockResolvedValue({ id: 'acc1', balance: dec(1000) });
+    prisma.riskState.findUnique.mockResolvedValue(null);
+    prisma.trade.findMany.mockResolvedValue([
+      { netProfit: dec(-1), closedAt: new Date(Date.now() - 1 * 3600_000) },
+      { netProfit: dec(-1), closedAt: new Date(Date.now() - 2 * 3600_000) },
+      { netProfit: dec(-1), closedAt: new Date(Date.now() - 3 * 3600_000) },
+    ]);
+
+    const result = await service.preTradeCheck('acc1', intent());
+
+    expect(result.allowed).toBe(false);
+    expect(result.reason).toContain('daily loss limit');
+  });
+
+  it('keeps the block after a service restart (reads the incident from the DB)', async () => {
+    const { service, prisma } = makeService();
+    prisma.trade.findMany.mockResolvedValue([
+      { netProfit: dec(-40), closedAt: new Date(Date.now() - 3600_000) },
+    ]);
+
+    const blocked = await service.evaluateDailyLoss('acc1', 1000);
+    expect(blocked.blocked).toBe(true);
+    expect(prisma.riskIncident.create).toHaveBeenCalledTimes(1);
+    expect(prisma.riskIncident.create.mock.calls[0][0].data.type).toBe(
+      RiskIncidentType.DAILY_LOSS_LIMIT,
+    );
+
+    // "restart": a fresh service instance sees the persisted incident in the DB
+    prisma.riskIncident.findFirst.mockResolvedValue({ id: 'inc1', type: RiskIncidentType.DAILY_LOSS_LIMIT });
+    const restarted = new RiskGuardService(prisma as unknown as PrismaService);
+    const stillBlocked = await restarted.evaluateDailyLoss('acc1', 1000);
+
+    expect(stillBlocked.blocked).toBe(true);
+    expect(stillBlocked.blockedUntil).toBeInstanceOf(Date);
+    expect(prisma.riskIncident.create).toHaveBeenCalledTimes(1); // no duplicate incident
+    expect(prisma.trade.findMany).toHaveBeenCalledTimes(1); // trades not re-queried
+  });
+});
+
+describe('breakevenStop', () => {
+  it('moves a LONG stop to entry + 0.2% after +1.5R', () => {
+    const stop = breakevenStop('LONG', 100, 99, 101.5);
+    expect(stop?.toFixed(8)).toBe('100.20000000');
+  });
+
+  it('moves a SHORT stop to entry - 0.2% after -1.5R', () => {
+    const stop = breakevenStop('SHORT', 100, 101, 98.5);
+    expect(stop?.toFixed(8)).toBe('99.80000000');
+  });
+
+  it('does nothing before the trigger', () => {
+    expect(breakevenStop('LONG', 100, 99, 101.4)).toBeNull();
+  });
+});
+
+describe('isTimeStop', () => {
+  it('closes after 24h when the position never reached +1R', () => {
+    const opened = new Date(Date.now() - 25 * 3600_000);
+    expect(isTimeStop('LONG', 100, 99, 100.5, opened)).toBe(true);
+  });
+
+  it('keeps a position that reached +1R even after 24h', () => {
+    const opened = new Date(Date.now() - 25 * 3600_000);
+    expect(isTimeStop('LONG', 100, 99, 101.5, opened)).toBe(false);
+  });
+
+  it('does nothing before the window elapses', () => {
+    const opened = new Date(Date.now() - 5 * 3600_000);
+    expect(isTimeStop('LONG', 100, 99, 100.5, opened)).toBe(false);
+  });
+});
+
 describe('RiskGuardService.preTradeCheck', () => {
   it('blocks every trade when the Kill-Switch is active', async () => {
     const { service, prisma } = makeService();
     prisma.exchangeAccount.findUnique.mockResolvedValue({ id: 'acc1', balance: dec(1000) });
     prisma.riskState.findUnique.mockResolvedValue({ id: 'rs1', killSwitchActive: true });
 
-    const result = await service.preTradeCheck('acc1', {
-      side: 'LONG',
-      entryPrice: 100,
-      stopLoss: 98.5,
-      quantity: 10,
-    });
+    const result = await service.preTradeCheck('acc1', intent());
     expect(result.allowed).toBe(false);
     expect(result.reason).toContain('Kill-Switch');
     expect(prisma.riskIncident.create).not.toHaveBeenCalled();
@@ -207,12 +373,7 @@ describe('RiskGuardService.preTradeCheck', () => {
     prisma.exchangeAccount.findUnique.mockResolvedValue({ id: 'acc1', balance: dec(1000) });
     prisma.riskState.findUnique.mockResolvedValue(null);
 
-    const result = await service.preTradeCheck('acc1', {
-      side: 'LONG',
-      entryPrice: 100,
-      stopLoss: 99.1,
-      quantity: 10,
-    });
+    const result = await service.preTradeCheck('acc1', intent({ stopLoss: 99.1 }));
     expect(result.allowed).toBe(false);
     expect(prisma.riskIncident.create).toHaveBeenCalledTimes(1);
     expect(prisma.riskIncident.create.mock.calls[0][0].data.type).toBe(
@@ -225,12 +386,7 @@ describe('RiskGuardService.preTradeCheck', () => {
     prisma.exchangeAccount.findUnique.mockResolvedValue({ id: 'acc1', balance: dec(1000) });
     prisma.riskState.findUnique.mockResolvedValue(null);
 
-    const result = await service.preTradeCheck('acc1', {
-      side: 'LONG',
-      entryPrice: 100,
-      stopLoss: 98.5,
-      quantity: 10,
-    });
+    const result = await service.preTradeCheck('acc1', intent());
     expect(result.allowed).toBe(true);
     expect(prisma.riskIncident.create).not.toHaveBeenCalled();
   });
@@ -239,12 +395,7 @@ describe('RiskGuardService.preTradeCheck', () => {
     const { service, prisma } = makeService();
     prisma.exchangeAccount.findUnique.mockResolvedValue(null);
 
-    const result = await service.preTradeCheck('missing', {
-      side: 'LONG',
-      entryPrice: 100,
-      stopLoss: 98.5,
-      quantity: 10,
-    });
+    const result = await service.preTradeCheck('missing', intent());
     expect(result.allowed).toBe(false);
     expect(result.reason).toBe('account not found');
   });

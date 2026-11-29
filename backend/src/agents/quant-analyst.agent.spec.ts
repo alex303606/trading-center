@@ -1,6 +1,11 @@
 import type { LlmClient } from './llm.client.js';
-import { QuantAnalystAgent, normalizeQuantReport } from './quant-analyst.agent.js';
-import { CandleLike, computeAtr, computeEma, computeRsi } from './technical.js';
+import {
+  applyRegimeFilter,
+  computeRegime,
+  QuantAnalystAgent,
+  normalizeQuantReport,
+} from './quant-analyst.agent.js';
+import { CandleLike, computeAdx, computeAtr, computeEma, computeRsi } from './technical.js';
 
 describe('normalizeQuantReport', () => {
   it('defaults an unknown action to HOLD', () => {
@@ -40,6 +45,90 @@ describe('technical indicators', () => {
     ];
     // single true range: max(15-9, |15-10|, |9-10|) = 6
     expect(computeAtr(candles, 14)).toBe(6);
+  });
+
+  it('computes a high ADX in a strong trend and a low ADX in a flat market', () => {
+    const trending: CandleLike[] = Array.from({ length: 60 }, (_, i) => ({
+      open: 100 + i,
+      high: 102 + i,
+      low: 99 + i,
+      close: 101 + i,
+    }));
+    const flat: CandleLike[] = Array.from({ length: 60 }, () => ({
+      open: 100,
+      high: 100,
+      low: 100,
+      close: 100,
+    }));
+    expect(computeAdx(trending, 14)).toBeGreaterThan(22);
+    expect(computeAdx(flat, 14)).toBeLessThan(22);
+  });
+});
+
+describe('QuantAnalystAgent regime filter', () => {
+  const report = {
+    action: 'LONG' as const,
+    entryPrice: 100,
+    stopLoss: 99,
+    takeProfit: 103,
+    confidence: 0.8,
+    reasoning: 'breakout',
+  };
+
+  it('blocks LONG when ADX is below 22 (flat market)', () => {
+    const flat: CandleLike[] = Array.from({ length: 60 }, () => ({
+      open: 100,
+      high: 100,
+      low: 100,
+      close: 100,
+    }));
+    const regime = computeRegime(flat);
+    expect(regime.blocksLong).toBe(true);
+
+    const filtered = applyRegimeFilter(report, regime);
+    expect(filtered.action).toBe('HOLD');
+    expect(filtered.reasoning).toContain('blocked');
+  });
+
+  it('blocks LONG when the 4h close is below EMA50', () => {
+    const trending: CandleLike[] = Array.from({ length: 60 }, (_, i) => ({
+      open: 100 + i,
+      high: 102 + i,
+      low: 99 + i,
+      close: 101 + i,
+    }));
+    const declining4h: CandleLike[] = Array.from({ length: 60 }, (_, i) => ({
+      open: 200 - i,
+      high: 200 - i,
+      low: 199 - i,
+      close: 199.5 - i,
+    }));
+    const regime = computeRegime(trending, declining4h);
+    expect(regime.trend4h).toBe('DOWN');
+    expect(regime.blocksLong).toBe(true);
+
+    const filtered = applyRegimeFilter(report, regime);
+    expect(filtered.action).toBe('HOLD');
+  });
+
+  it('keeps LONG when the trend is strong and the 4h is above EMA50', () => {
+    const trending: CandleLike[] = Array.from({ length: 60 }, (_, i) => ({
+      open: 100 + i,
+      high: 102 + i,
+      low: 99 + i,
+      close: 101 + i,
+    }));
+    const rising4h: CandleLike[] = Array.from({ length: 60 }, (_, i) => ({
+      open: 100 + i,
+      high: 102 + i,
+      low: 99 + i,
+      close: 101 + i,
+    }));
+    const regime = computeRegime(trending, rising4h);
+    expect(regime.blocksLong).toBe(false);
+
+    const filtered = applyRegimeFilter(report, regime);
+    expect(filtered.action).toBe('LONG');
   });
 });
 

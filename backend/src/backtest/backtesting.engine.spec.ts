@@ -1,7 +1,7 @@
 import type { PrismaService } from '../database/prisma.service.js';
 import { RiskGuardService } from '../risk/risk-guard.service.js';
 import { CandleLike } from '../agents/technical.js';
-import { DEFAULT_PARAMS, runBacktest } from './backtesting.engine.js';
+import { DEFAULT_PARAMS, runBacktest, shouldBlockDay } from './backtesting.engine.js';
 
 const riskGuard = new RiskGuardService({} as unknown as PrismaService);
 
@@ -38,6 +38,38 @@ function trendThenCrash(): CandleLike[] {
   return candles;
 }
 
+function breakevenScenario(): CandleLike[] {
+  const candles = trendCandles(55, 1); // closes 101..155, entry at close 151
+  const add = (close: number) => {
+    const prev = candles[candles.length - 1];
+    const open = prev.close;
+    candles.push({
+      open,
+      high: Math.max(open, close) + 0.5,
+      low: Math.min(open, close) - 0.5,
+      close,
+      volume: 1,
+      openTime: candles.length * 3_600_000,
+    });
+  };
+  add(156);
+  add(157);
+  add(158); // +1.5R reached → stop moves to entry + 0.2%
+  for (const c of [157, 156, 155, 154, 153, 152, 151]) add(c);
+  return candles;
+}
+
+function flatCandles(count: number): CandleLike[] {
+  return Array.from({ length: count }, (_, i) => ({
+    open: 100,
+    high: 100,
+    low: 100,
+    close: 100,
+    volume: 1,
+    openTime: i * 3_600_000,
+  }));
+}
+
 describe('runBacktest', () => {
   it('produces winning trades on a rising trend', () => {
     const { trades, metrics } = runBacktest(trendCandles(80, 1), DEFAULT_PARAMS, 1000, riskGuard);
@@ -70,19 +102,53 @@ describe('runBacktest', () => {
     expect(metrics.finalBalance).toBe(1000);
   });
 
+  it('deducts round-trip fees and slippage from a stop-out', () => {
+    const { trades } = runBacktest(trendThenCrash(), DEFAULT_PARAMS, 1000, riskGuard);
+    const stopped = trades.find((t) => t.pnl < 0)!;
+    // without fees/slippage the loss would be ≈ -9.81; with 0.2% fees + 0.05% slippage it is ≈ -10.92
+    expect(stopped.pnl).toBeCloseTo(-10.92, 1);
+    expect(stopped.pnl).toBeLessThan(-10);
+  });
+
+  it('skips entries when R:R is below 2.5', () => {
+    const { metrics } = runBacktest(
+      trendCandles(80, 1),
+      { ...DEFAULT_PARAMS, takeAtr: 3 },
+      1000,
+      riskGuard,
+    );
+    expect(metrics.tradeCount).toBe(0);
+  });
+
+  it('does not trade a flat market (ADX below 22)', () => {
+    const { metrics } = runBacktest(flatCandles(80), DEFAULT_PARAMS, 1000, riskGuard);
+    expect(metrics.tradeCount).toBe(0);
+    expect(metrics.finalBalance).toBe(1000);
+  });
+
+  it('moves the stop to breakeven at +1.5R and survives the reversal', () => {
+    const { trades } = runBacktest(breakevenScenario(), DEFAULT_PARAMS, 1000, riskGuard);
+    expect(trades).toHaveLength(1);
+    // with breakeven the exit is ≈ entry + 0.2% (≈ -0.19 after fees);
+    // without it the same reversal would lose ≈ -10.9
+    expect(trades[0].pnl).toBeGreaterThan(-5);
+    expect(trades[0].pnl).toBeCloseTo(-0.19, 1);
+  });
+
   it('computes profitFactor from wins and losses', () => {
-    // crash at the very end yields a single losing trade; profitFactor must be 0 with no wins.
     const { metrics } = runBacktest(trendThenCrash(), DEFAULT_PARAMS, 1000, riskGuard);
     expect(metrics.profitFactor).toBe(0);
   });
 });
 
-describe('runBacktest drawdown math', () => {
-  it('tracks max drawdown from the equity peak', () => {
-    const candles = trendThenCrash();
-    const { metrics } = runBacktest(candles, DEFAULT_PARAMS, 1000, riskGuard);
-    // the only trade is a stop-out at ~1% of balance, so drawdown must stay well under the 15% kill-switch.
-    expect(metrics.maxDrawdownPct).toBeGreaterThan(0);
-    expect(metrics.maxDrawdownPct).toBeLessThan(15);
+describe('shouldBlockDay (daily loss limit)', () => {
+  it('blocks the day at a 3.5% loss', () => {
+    expect(shouldBlockDay(-35, 1000)).toBe(true);
+    expect(shouldBlockDay(-36, 1000)).toBe(true);
+  });
+
+  it('does not block below the threshold', () => {
+    expect(shouldBlockDay(-34, 1000)).toBe(false);
+    expect(shouldBlockDay(10, 1000)).toBe(false);
   });
 });

@@ -95,13 +95,94 @@ describe('BinanceConnector.placeOrder (risk gate)', () => {
       side: 'LONG',
       entryPrice: 3000,
       stopLoss: 2970,
+      takeProfit: undefined,
       quantity: 0.5,
       leverage: 2,
     });
   });
+
+  it('attaches a protective OCO order after a successful entry', async () => {
+    const newOrder = vi.fn().mockResolvedValue({ orderId: 1, symbol: 'BTCUSDT', status: 'FILLED' });
+    const newOco = vi.fn().mockResolvedValue({ orderListId: 7 });
+    const client = { newOrder, newOco } as unknown as Spot;
+    const connector = makeConnector({ preTradeCheck: vi.fn().mockResolvedValue({ allowed: true }) }, client);
+
+    const order = await connector.placeOrder({
+      accountId: 'acc1',
+      symbol: 'BTCUSDT',
+      side: 'LONG',
+      type: 'MARKET',
+      quantity: 1,
+      entryPrice: 100,
+      stopLoss: 99,
+      takeProfit: 103,
+    });
+
+    expect(order.ocoPlaced).toBe(true);
+    expect(order.ocoError).toBeNull();
+    expect(newOco).toHaveBeenCalledTimes(1);
+    expect(newOco).toHaveBeenCalledWith(
+      'BTCUSDT',
+      'SELL',
+      1,
+      'LIMIT_MAKER',
+      'STOP_LOSS_LIMIT',
+      expect.objectContaining({ abovePrice: 103, belowStopPrice: 99 }),
+    );
+  });
+
+  it('reports an OCO failure without throwing after the entry', async () => {
+    const newOrder = vi.fn().mockResolvedValue({ orderId: 1, symbol: 'BTCUSDT', status: 'FILLED' });
+    const newOco = vi.fn().mockRejectedValue(new Error('OCO rejected'));
+    const client = { newOrder, newOco } as unknown as Spot;
+    const connector = makeConnector({ preTradeCheck: vi.fn().mockResolvedValue({ allowed: true }) }, client);
+
+    const order = await connector.placeOrder({
+      accountId: 'acc1',
+      symbol: 'BTCUSDT',
+      side: 'LONG',
+      type: 'MARKET',
+      quantity: 1,
+      entryPrice: 100,
+      stopLoss: 99,
+      takeProfit: 103,
+    });
+
+    expect(order.status).toBe('FILLED');
+    expect(order.ocoPlaced).toBe(false);
+    expect(order.ocoError).toContain('OCO rejected');
+  });
 });
 
 describe('BinanceConnector.market data', () => {
+  it('maps myTrades to recent trades', async () => {
+    const accountTradeList = vi.fn().mockResolvedValue([
+      { price: '110', qty: '1', commission: '0.11', commissionAsset: 'USDT', time: 123, isBuyer: false },
+    ]);
+    const client = { accountTradeList } as unknown as Spot;
+    const connector = makeConnector({}, client);
+
+    const trades = await connector.getRecentTrades('BTCUSDT', 100);
+
+    expect(accountTradeList).toHaveBeenCalledWith('BTCUSDT', { startTime: 100 });
+    expect(trades[0]).toMatchObject({ price: 110, quantity: 1, commission: 0.11, isBuyer: false });
+  });
+
+  it('maps the 24h ticker to quote volume and last price', async () => {
+    const ticker24hr = vi.fn().mockResolvedValue({
+      symbol: 'BTCUSDT',
+      quoteVolume: '123456789',
+      lastPrice: '50000',
+    });
+    const client = { ticker24hr } as unknown as Spot;
+    const connector = makeConnector({}, client);
+
+    const ticker = await connector.getTicker24h('BTCUSDT');
+
+    expect(ticker24hr).toHaveBeenCalledWith({ symbol: 'BTCUSDT' });
+    expect(ticker).toEqual({ symbol: 'BTCUSDT', quoteVolume: 123456789, lastPrice: 50000 });
+  });
+
   it('maps raw klines to OHLCV candles', async () => {
     const uiklines = vi.fn().mockResolvedValue([
       [1700000000000, '100', '110', '120', '105', '50', 1700003600000],

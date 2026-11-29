@@ -31,7 +31,7 @@ export class NewsSentimentAgent {
     private readonly prisma: PrismaService,
   ) {}
 
-  async analyzeUnanalyzed(limit = 20): Promise<number> {
+  async analyzePending(limit = 20): Promise<number> {
     const unanalyzed = await this.prisma.marketNews.findMany({
       where: { sentiment: null },
       take: limit,

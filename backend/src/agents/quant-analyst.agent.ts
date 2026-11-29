@@ -1,8 +1,10 @@
 import { Injectable } from '@nestjs/common';
 import { LlmClient } from './llm.client.js';
-import { CandleLike, computeAtr, computeEma, computeRsi } from './technical.js';
+import { CandleLike, computeAdx, computeAtr, computeEma, computeRsi } from './technical.js';
 
 export type TradeAction = 'LONG' | 'SHORT' | 'HOLD';
+
+export const MIN_ADX = 22;
 
 export interface QuantReport {
   action: TradeAction;
@@ -11,6 +13,13 @@ export interface QuantReport {
   takeProfit: number;
   confidence: number;
   reasoning: string;
+}
+
+export interface MarketRegime {
+  adx14: number;
+  trend4h: 'UP' | 'DOWN' | 'UNKNOWN';
+  blocksLong: boolean;
+  reason?: string;
 }
 
 const QUANT_SYSTEM =
@@ -33,20 +42,51 @@ export function normalizeQuantReport(raw: unknown): QuantReport {
   };
 }
 
+export function computeRegime(candles: CandleLike[], candles4h?: CandleLike[]): MarketRegime {
+  const adx14 = computeAdx(candles, 14);
+  let trend4h: MarketRegime['trend4h'] = 'UNKNOWN';
+  if (candles4h && candles4h.length > 0) {
+    const closes4h = candles4h.map((c) => c.close);
+    const ema50 = computeEma(closes4h, 50);
+    trend4h = closes4h[closes4h.length - 1] >= ema50 ? 'UP' : 'DOWN';
+  }
+  const flat = adx14 < MIN_ADX;
+  const downtrend = trend4h === 'DOWN';
+  const blocksLong = flat || downtrend;
+  let reason: string | undefined;
+  if (flat && downtrend) reason = `ADX ${adx14.toFixed(1)} < ${MIN_ADX} and 4h close below EMA50`;
+  else if (flat) reason = `ADX ${adx14.toFixed(1)} < ${MIN_ADX} (flat market)`;
+  else if (downtrend) reason = '4h close below EMA50';
+  return { adx14, trend4h, blocksLong, reason };
+}
+
+export function applyRegimeFilter(report: QuantReport, regime: MarketRegime): QuantReport {
+  if (report.action === 'LONG' && regime.blocksLong) {
+    return {
+      ...report,
+      action: 'HOLD',
+      reasoning: `${report.reasoning} [blocked: ${regime.reason ?? 'market regime'}]`.trim(),
+    };
+  }
+  return report;
+}
+
 @Injectable()
 export class QuantAnalystAgent {
   private readonly model = process.env.AI_FAST_MODEL ?? '';
 
   constructor(private readonly llm: LlmClient) {}
 
-  async analyze(symbol: string, candles: CandleLike[]): Promise<QuantReport> {
+  async analyze(symbol: string, candles: CandleLike[], candles4h?: CandleLike[]): Promise<QuantReport> {
     const closes = candles.map((c) => c.close);
     const metrics = {
       ema20: computeEma(closes, 20),
       ema50: computeEma(closes, 50),
       rsi14: computeRsi(closes, 14),
       atr14: computeAtr(candles, 14),
+      adx14: computeAdx(candles, 14),
     };
+    const regime = computeRegime(candles, candles4h);
     const last = candles[candles.length - 1];
 
     const raw = await this.llm.completeJson<unknown>(this.model, [
@@ -57,10 +97,11 @@ export class QuantAnalystAgent {
           symbol,
           lastClose: last?.close ?? null,
           metrics,
+          regime,
           recentCloses: closes.slice(-50),
         }),
       },
     ]);
-    return normalizeQuantReport(raw);
+    return applyRegimeFilter(normalizeQuantReport(raw), regime);
   }
 }

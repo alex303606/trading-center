@@ -6,9 +6,11 @@ import { AppController } from './app.controller.js';
 import { AppService } from './app.service.js';
 import { BacktestingModule } from './backtest/backtesting.module.js';
 import { BrokerModule } from './broker/broker.module.js';
+import { DashboardModule } from './dashboard/dashboard.module.js';
 import { DatabaseModule } from './database/database.module.js';
 import { NewsModule } from './news/news.module.js';
 import { RiskModule } from './risk/risk.module.js';
+import { TradingModule } from './trading/trading.module.js';
 
 export const { ObserveModule, ObserveInstrument } = createObserveModule();
 
@@ -29,6 +31,8 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
     NewsModule,
     AgentsModule,
     BacktestingModule,
+    TradingModule,
+    DashboardModule,
   ],
   controllers: [AppController],
   providers: [AppService],

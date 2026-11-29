@@ -60,6 +60,7 @@ enum RiskIncidentType {
   MAX_RISK_EXCEEDED
   STOP_LOSS_MISSING
   PROFIT_SWEEP
+  DAILY_LOSS_LIMIT
 }
 
 enum ProfitSweepStatus {

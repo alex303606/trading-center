@@ -7,15 +7,21 @@ export interface CandleLike {
   openTime?: number;
 }
 
+export function emaSeries(values: number[], period: number): number[] {
+  if (period <= 0) return [...values];
+  if (values.length === 0) return [];
+  const k = 2 / (period + 1);
+  const out: number[] = [values[0]];
+  for (let i = 1; i < values.length; i++) {
+    out.push(values[i] * k + out[i - 1] * (1 - k));
+  }
+  return out;
+}
+
 export function computeEma(values: number[], period: number): number {
   if (values.length === 0) return 0;
-  if (period <= 0) return values[values.length - 1];
-  const k = 2 / (period + 1);
-  let ema = values[0];
-  for (let i = 1; i < values.length; i++) {
-    ema = values[i] * k + ema * (1 - k);
-  }
-  return ema;
+  const series = emaSeries(values, period);
+  return series[series.length - 1];
 }
 
 export function computeRsi(values: number[], period = 14): number {
@@ -41,20 +47,80 @@ export function computeRsi(values: number[], period = 14): number {
   return 100 - 100 / (1 + rs);
 }
 
-export function computeAtr(candles: CandleLike[], period = 14): number {
-  if (candles.length < 2) return 0;
-  const trs: number[] = [];
-  for (let i = 1; i < candles.length; i++) {
-    const current = candles[i];
-    const previous = candles[i - 1];
-    const tr = Math.max(
-      current.high - current.low,
-      Math.abs(current.high - previous.close),
-      Math.abs(current.low - previous.close),
-    );
-    trs.push(tr);
+export function atrSeries(candles: CandleLike[], period = 14): number[] {
+  const n = candles.length;
+  const out: number[] = Array.from({ length: n }, () => 0);
+  let sum = 0;
+  for (let i = 1; i < n; i++) {
+    const c = candles[i];
+    const p = candles[i - 1];
+    const tr = Math.max(c.high - c.low, Math.abs(c.high - p.close), Math.abs(c.low - p.close));
+    sum += tr;
+    if (i > period) sum -= previousTr(candles, i - period);
+    const count = Math.min(i, period);
+    out[i] = count > 0 ? sum / count : 0;
   }
-  const window = trs.slice(-period);
-  if (window.length === 0) return 0;
-  return window.reduce((sum, tr) => sum + tr, 0) / window.length;
+  return out;
+}
+
+function previousTr(candles: CandleLike[], index: number): number {
+  const c = candles[index];
+  const p = candles[index - 1];
+  return Math.max(c.high - c.low, Math.abs(c.high - p.close), Math.abs(c.low - p.close));
+}
+
+export function computeAtr(candles: CandleLike[], period = 14): number {
+  const series = atrSeries(candles, period);
+  return series.length > 0 ? series[series.length - 1] : 0;
+}
+
+export function adxSeries(candles: CandleLike[], period = 14): number[] {
+  const n = candles.length;
+  const out: number[] = Array.from({ length: n }, () => 0);
+  if (n < period + 2) return out;
+
+  const trs: number[] = Array.from({ length: n }, () => 0);
+  const plusDm: number[] = Array.from({ length: n }, () => 0);
+  const minusDm: number[] = Array.from({ length: n }, () => 0);
+  for (let i = 1; i < n; i++) {
+    const c = candles[i];
+    const p = candles[i - 1];
+    trs[i] = Math.max(c.high - c.low, Math.abs(c.high - p.close), Math.abs(c.low - p.close));
+    const up = c.high - p.high;
+    const down = p.low - c.low;
+    plusDm[i] = up > down && up > 0 ? up : 0;
+    minusDm[i] = down > up && down > 0 ? down : 0;
+  }
+
+  let trSum = 0;
+  let plusSum = 0;
+  let minusSum = 0;
+  let adx = 0;
+  let dxCount = 0;
+  for (let i = 1; i < n; i++) {
+    trSum += trs[i];
+    plusSum += plusDm[i];
+    minusSum += minusDm[i];
+    if (i > period) {
+      trSum -= trs[i - period];
+      plusSum -= plusDm[i - period];
+      minusSum -= minusDm[i - period];
+    }
+    if (i >= period) {
+      const plusDi = trSum > 0 ? (plusSum / trSum) * 100 : 0;
+      const minusDi = trSum > 0 ? (minusSum / trSum) * 100 : 0;
+      const sumDi = plusDi + minusDi;
+      const dx = sumDi > 0 ? (Math.abs(plusDi - minusDi) / sumDi) * 100 : 0;
+      if (dxCount === 0) adx = dx;
+      else adx = (adx * (period - 1) + dx) / period;
+      dxCount += 1;
+      out[i] = adx;
+    }
+  }
+  return out;
+}
+
+export function computeAdx(candles: CandleLike[], period = 14): number {
+  const series = adxSeries(candles, period);
+  return series.length > 0 ? series[series.length - 1] : 0;
 }

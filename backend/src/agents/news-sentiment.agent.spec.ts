@@ -28,7 +28,7 @@ describe('normalizeSentiment', () => {
   });
 });
 
-describe('NewsSentimentAgent.analyzeUnanalyzed', () => {
+describe('NewsSentimentAgent.analyzePending', () => {
   it('updates sentiment and sets veto on CRITICAL negative news', async () => {
     const { agent, prisma, llm } = makeAgent();
     prisma.marketNews.findMany.mockResolvedValue([
@@ -39,7 +39,7 @@ describe('NewsSentimentAgent.analyzeUnanalyzed', () => {
       .mockResolvedValueOnce({ sentiment: -0.9, reasoning: 'panic' })
       .mockResolvedValueOnce({ sentiment: 0.6, reasoning: 'bullish' });
 
-    const processed = await agent.analyzeUnanalyzed();
+    const processed = await agent.analyzePending();
 
     expect(processed).toBe(2);
     expect(prisma.marketNews.update).toHaveBeenCalledTimes(2);
@@ -54,7 +54,7 @@ describe('NewsSentimentAgent.analyzeUnanalyzed', () => {
     ]);
     llm.completeJson.mockResolvedValueOnce({ sentiment: 0.1, reasoning: 'contained' });
 
-    await agent.analyzeUnanalyzed();
+    await agent.analyzePending();
 
     expect(prisma.marketNews.update.mock.calls[0][0].data).toEqual({ sentiment: 0.1, veto: false });
   });

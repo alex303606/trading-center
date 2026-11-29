@@ -10,7 +10,7 @@ const CANDLES = [{ open: 100, high: 101, low: 99, close: 100.5, volume: 1 }];
 
 const makeOrchestrator = () => {
   const prisma = {
-    position: { findFirst: vi.fn() },
+    position: { findFirst: vi.fn(), create: vi.fn() },
     exchangeAccount: { findUnique: vi.fn() },
     agentDecisionLog: { create: vi.fn() },
   };
@@ -85,6 +85,13 @@ describe('PortfolioOrchestratorAgent.decide', () => {
     expect(order.type).toBe('MARKET');
     expect(order.stopLoss).toBe(98.5);
     expect(order.quantity).toBeCloseTo(10);
+
+    expect(prisma.position.create).toHaveBeenCalledTimes(1);
+    const position = prisma.position.create.mock.calls[0][0].data;
+    expect(position.symbol).toBe('BTCUSDT');
+    expect(position.side).toBe('BUY');
+    expect(position.status).toBe('OPEN');
+    expect(position.stopLoss).toBe(98.5);
   });
 
   it('does not open a second position when one is already open', async () => {

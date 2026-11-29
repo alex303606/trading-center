@@ -1,0 +1,272 @@
+import { Injectable } from '@nestjs/common';
+import { Cron } from '@nestjs/schedule';
+import { Prisma } from '@prisma/client';
+import { NewsSentimentAgent } from '../agents/news-sentiment.agent.js';
+import { PortfolioOrchestratorAgent } from '../agents/portfolio-orchestrator.agent.js';
+import { BinanceConnector } from '../broker/binance.connector.js';
+import { PrismaService } from '../database/prisma.service.js';
+import { MarketNewsService } from '../news/market-news.service.js';
+import { breakevenStop, isTimeStop, RiskGuardService, TradeSide } from '../risk/risk-guard.service.js';
+import { MarketScreenerService } from './market-screener.service.js';
+
+export const MAX_OPEN_POSITIONS = 3;
+export const MAX_PORTFOLIO_RISK_PCT = 4.5;
+
+export interface CycleResult {
+  status: 'completed' | 'skipped' | 'failed';
+  reason?: string;
+  scanned?: number;
+  entries?: number;
+}
+
+export function baseAsset(symbol: string): string {
+  return symbol.endsWith('USDT') ? symbol.slice(0, -4) : symbol;
+}
+
+interface PositionLike {
+  entryPrice: Prisma.Decimal;
+  stopLoss: Prisma.Decimal;
+  quantity: Prisma.Decimal;
+}
+
+interface DbPosition {
+  id: string;
+  symbol: string;
+  side: string;
+  quantity: Prisma.Decimal;
+  entryPrice: Prisma.Decimal;
+  stopLoss: Prisma.Decimal;
+  takeProfit: Prisma.Decimal | null;
+  openedAt: Date;
+}
+
+@Injectable()
+export class TradingCycleWorker {
+  private isRunning = false;
+  private lastRunAt: Date | null = null;
+
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly broker: BinanceConnector,
+    private readonly newsService: MarketNewsService,
+    private readonly newsAgent: NewsSentimentAgent,
+    private readonly orchestrator: PortfolioOrchestratorAgent,
+    private readonly riskGuard: RiskGuardService,
+    private readonly screener: MarketScreenerService,
+  ) {}
+
+  @Cron('*/5 * * * *')
+  async onTick(): Promise<void> {
+    await this.runCycle();
+  }
+
+  getStatus() {
+    return { isRunning: this.isRunning, lastRunAt: this.lastRunAt?.toISOString() ?? null };
+  }
+
+  async runCycle(symbols?: string | string[]): Promise<CycleResult> {
+    if (this.isRunning) {
+      return { status: 'skipped', reason: 'cycle already running' };
+    }
+    this.isRunning = true;
+    try {
+      const account = await this.prisma.exchangeAccount.findFirst({ where: { isActive: true } });
+      if (!account) {
+        return { status: 'skipped', reason: 'no active account' };
+      }
+
+      const riskState = await this.prisma.riskState.findUnique({
+        where: { exchangeAccountId: account.id },
+      });
+      if (riskState?.killSwitchActive) {
+        return { status: 'skipped', reason: 'kill switch active' };
+      }
+
+      let reconciled = 0;
+      try {
+        reconciled = await this.reconcilePositions(account.id);
+      } catch {
+        // reconciliation is non-fatal
+      }
+
+      try {
+        await this.newsService.syncNews();
+        await this.newsAgent.analyzePending();
+      } catch {
+        // RSS or LLM failure is non-fatal
+      }
+
+      await this.manageOpenPositions(account.id);
+
+      const daily = await this.riskGuard.evaluateDailyLoss(account.id, account.balance);
+      let list: string[] | null = null;
+      let entries = 0;
+      if (!daily.blocked) {
+        list =
+          symbols == null
+            ? await this.screener.pickSymbols()
+            : Array.isArray(symbols)
+              ? symbols
+              : [symbols];
+        entries = await this.scanSymbols(account.id, list, Number(account.balance));
+      }
+
+      await this.saveEquitySnapshot(account.id);
+
+      return {
+        status: 'completed',
+        scanned: list?.length ?? 0,
+        entries,
+        reason: daily.blocked
+          ? 'daily loss limit active, entries skipped'
+          : reconciled > 0
+            ? `${reconciled} position(s) reconciled`
+            : undefined,
+      };
+    } catch (error) {
+      return { status: 'failed', reason: error instanceof Error ? error.message : String(error) };
+    } finally {
+      this.isRunning = false;
+      this.lastRunAt = new Date();
+    }
+  }
+
+  private async scanSymbols(accountId: string, symbols: string[], equity: number): Promise<number> {
+    let entries = 0;
+    for (const symbol of symbols) {
+      const open = await this.prisma.position.findMany({
+        where: { status: 'OPEN', exchangeAccountId: accountId },
+      });
+      if (open.length >= MAX_OPEN_POSITIONS) break;
+      if (this.portfolioRiskPct(open, equity) >= MAX_PORTFOLIO_RISK_PCT) break;
+
+      const candles = await this.broker.getCandles(symbol, '1h', 100);
+      const candles4h = await this.broker.getCandles(symbol, '4h', 100);
+      const decision = await this.orchestrator.decide({ accountId, symbol, candles, candles4h });
+      if (decision.orderPlaced) entries += 1;
+    }
+    return entries;
+  }
+
+  private portfolioRiskPct(positions: PositionLike[], equity: number): number {
+    const risk = positions.reduce(
+      (sum, p) => sum + Math.abs(Number(p.entryPrice) - Number(p.stopLoss)) * Number(p.quantity),
+      0,
+    );
+    return equity > 0 ? (risk / equity) * 100 : 0;
+  }
+
+  private async reconcilePositions(accountId: string): Promise<number> {
+    const balances = await this.broker.getBalance();
+    const open = await this.prisma.position.findMany({
+      where: { status: 'OPEN', exchangeAccountId: accountId },
+    });
+    let closed = 0;
+    for (const position of open) {
+      const balance = balances.find((b) => b.asset === baseAsset(position.symbol));
+      const held = balance ? Number(balance.free) + Number(balance.locked) : 0;
+      if (held > 0) continue;
+
+      // the exchange no longer holds the asset: the position was closed by an OCO stop/take.
+      // Prefer the actual fill price and commission from the trade history.
+      let exitPrice: number | null = null;
+      let commission = 0;
+      try {
+        const trades = await this.broker.getRecentTrades(position.symbol, position.openedAt.getTime());
+        const exitTrades = trades.filter((t) => (position.side === 'BUY' ? !t.isBuyer : t.isBuyer));
+        if (exitTrades.length > 0) {
+          const totalQty = exitTrades.reduce((sum, t) => sum + t.quantity, 0);
+          exitPrice = exitTrades.reduce((sum, t) => sum + t.price * t.quantity, 0) / totalQty;
+          commission = exitTrades.reduce((sum, t) => sum + t.commission, 0);
+        }
+      } catch {
+        // history unavailable — fall through to the candle fallback
+      }
+      if (exitPrice == null) {
+        const candles = await this.broker.getCandles(position.symbol, '1h', 2);
+        exitPrice = candles.length > 0 ? candles[candles.length - 1].close : Number(position.entryPrice);
+      }
+      await this.closePosition(accountId, position, exitPrice, commission);
+      closed += 1;
+    }
+    return closed;
+  }
+
+  private async manageOpenPositions(accountId: string): Promise<void> {
+    const open = await this.prisma.position.findMany({
+      where: { status: 'OPEN', exchangeAccountId: accountId },
+    });
+    const now = new Date();
+    for (const position of open) {
+      const candles = await this.broker.getCandles(position.symbol, '1h', 2);
+      const current = candles.length > 0 ? candles[candles.length - 1].close : null;
+      if (current == null) continue;
+      const side: TradeSide = position.side === 'BUY' ? 'LONG' : 'SHORT';
+
+      if (isTimeStop(side, position.entryPrice, position.stopLoss, current, position.openedAt, now)) {
+        await this.closePosition(accountId, position, current);
+        continue;
+      }
+      const newStop = breakevenStop(side, position.entryPrice, position.stopLoss, current);
+      if (newStop) {
+        await this.prisma.position.update({ where: { id: position.id }, data: { stopLoss: newStop } });
+      }
+    }
+  }
+
+  private async closePosition(
+    accountId: string,
+    position: DbPosition,
+    exitPrice: number,
+    commission = 0,
+  ): Promise<void> {
+    const long = position.side === 'BUY';
+    const qty = Number(position.quantity);
+    const entry = Number(position.entryPrice);
+    const gross = long ? (exitPrice - entry) * qty : (entry - exitPrice) * qty;
+    const pnl = gross - commission;
+    const pnlPct = entry > 0 && qty > 0 ? (pnl / (entry * qty)) * 100 : 0;
+    const closedAt = new Date();
+    await this.prisma.position.update({
+      where: { id: position.id },
+      data: { status: 'CLOSED', closedAt },
+    });
+    await this.prisma.trade.create({
+      data: {
+        exchangeAccountId: accountId,
+        symbol: position.symbol,
+        side: long ? 'BUY' : 'SELL',
+        quantity: position.quantity,
+        entryPrice: position.entryPrice,
+        exitPrice,
+        stopLoss: position.stopLoss,
+        takeProfit: position.takeProfit,
+        fee: commission,
+        netProfit: pnl,
+        pnlPct,
+        openedAt: position.openedAt,
+        closedAt,
+      },
+    });
+  }
+
+  private async saveEquitySnapshot(accountId: string): Promise<void> {
+    const balances = await this.broker.getBalance();
+    const usdt = balances.find((b) => b.asset === 'USDT');
+    const usdtFree = usdt ? Number(usdt.free) : 0;
+    const open = await this.prisma.position.findMany({
+      where: { status: 'OPEN', exchangeAccountId: accountId },
+    });
+    let heldValue = 0;
+    for (const position of open) {
+      const candles = await this.broker.getCandles(position.symbol, '1h', 2);
+      const price = candles.length > 0 ? candles[candles.length - 1].close : 0;
+      heldValue += price * Number(position.quantity);
+    }
+    const equity = usdtFree + heldValue;
+    await this.prisma.exchangeAccount.update({ where: { id: accountId }, data: { balance: equity } });
+    await this.prisma.equitySnapshot.create({
+      data: { exchangeAccountId: accountId, balance: usdtFree, equity },
+    });
+  }
+}

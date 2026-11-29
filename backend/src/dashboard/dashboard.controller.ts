@@ -1,0 +1,114 @@
+import { Body, Controller, Get, NotFoundException, Post } from '@nestjs/common';
+import { Criticality, RiskIncidentType } from '@prisma/client';
+import { PrismaService } from '../database/prisma.service.js';
+import { computeDailyLoss } from '../risk/risk-guard.service.js';
+import { MarketScreenerService } from '../trading/market-screener.service.js';
+import { MAX_OPEN_POSITIONS, TradingCycleWorker } from '../trading/trading-cycle.worker.js';
+
+@Controller('api/dashboard')
+export class DashboardController {
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly worker: TradingCycleWorker,
+    private readonly screener: MarketScreenerService,
+  ) {}
+
+  @Get('summary')
+  async summary() {
+    const account = await this.prisma.exchangeAccount.findFirst({ where: { isActive: true } });
+    const riskState = account
+      ? await this.prisma.riskState.findUnique({ where: { exchangeAccountId: account.id } })
+      : null;
+    const vetoSince = new Date(Date.now() - 4 * 60 * 60 * 1000);
+    const vetoCount = await this.prisma.marketNews.count({
+      where: { veto: true, publishedAt: { gte: vetoSince } },
+    });
+
+    let dailyLossPct = '0';
+    if (account) {
+      const since = new Date(Date.now() - 24 * 60 * 60 * 1000);
+      const trades = await this.prisma.trade.findMany({
+        where: { exchangeAccountId: account.id, closedAt: { gte: since } },
+        orderBy: { closedAt: 'desc' },
+      });
+      dailyLossPct = computeDailyLoss(trades, account.balance).dailyLossPct.toFixed(4);
+    }
+    const openPositionsCount = await this.prisma.position.count({ where: { status: 'OPEN' } });
+    const drawdown = Number(riskState?.drawdownPct ?? 0);
+
+    return {
+      balance: account?.balance?.toString() ?? '0',
+      risk: {
+        drawdownPct: riskState?.drawdownPct?.toString() ?? '0',
+        thresholdPct: '15',
+        killSwitchActive: riskState?.killSwitchActive ?? false,
+      },
+      dailyLossPct,
+      activeRiskMultiplier: drawdown > 5 ? 0.5 : 1,
+      openPositionsCount,
+      maxPositions: MAX_OPEN_POSITIONS,
+      watchedSymbols: await this.screener.pickSymbols(),
+      newsVetoActive: vetoCount > 0,
+      worker: this.worker.getStatus(),
+    };
+  }
+
+  @Get('equity')
+  async equity() {
+    return this.prisma.equitySnapshot.findMany({
+      orderBy: { timestamp: 'asc' },
+      take: 500,
+    });
+  }
+
+  @Get('positions')
+  async positions() {
+    const [positions, trades] = await Promise.all([
+      this.prisma.position.findMany({ where: { status: 'OPEN' }, orderBy: { openedAt: 'desc' } }),
+      this.prisma.trade.findMany({ orderBy: { closedAt: 'desc' }, take: 20 }),
+    ]);
+    return { positions, trades };
+  }
+
+  @Get('decisions')
+  async decisions() {
+    return this.prisma.agentDecisionLog.findMany({
+      orderBy: { createdAt: 'desc' },
+      take: 50,
+    });
+  }
+
+  @Get('backtests')
+  async backtests() {
+    return this.prisma.backtestRun.findMany({
+      orderBy: { createdAt: 'desc' },
+      take: 50,
+    });
+  }
+
+  @Post('cycle/trigger')
+  async triggerCycle(@Body() body: { symbol?: string }) {
+    return this.worker.runCycle(body.symbol ?? 'BTCUSDT');
+  }
+
+  @Post('kill-switch/reset')
+  async resetKillSwitch() {
+    const account = await this.prisma.exchangeAccount.findFirst({ where: { isActive: true } });
+    if (!account) {
+      throw new NotFoundException('no active account');
+    }
+    await this.prisma.riskState.update({
+      where: { exchangeAccountId: account.id },
+      data: { killSwitchActive: false, killSwitchActivatedAt: null, killSwitchReason: null },
+    });
+    await this.prisma.riskIncident.create({
+      data: {
+        exchangeAccountId: account.id,
+        type: RiskIncidentType.KILL_SWITCH,
+        severity: Criticality.MEDIUM,
+        message: 'Kill-Switch manually reset from dashboard',
+      },
+    });
+    return { ok: true };
+  }
+}

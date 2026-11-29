@@ -1,8 +1,15 @@
 import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../database/prisma.service.js';
-import { RiskGuardService } from '../risk/risk-guard.service.js';
-import { CandleLike, computeAtr, computeEma } from '../agents/technical.js';
+import { breakevenStop, RiskGuardService } from '../risk/risk-guard.service.js';
+import { adxSeries, atrSeries, CandleLike, emaSeries } from '../agents/technical.js';
+
+const FEE_PER_SIDE = 0.001; // 0.1% taker fee per side
+const SLIPPAGE = 0.0005; // 0.05% slippage
+const MIN_ADX = 22;
+const DAILY_LOSS_PCT = 3.5;
+const RR_MIN = 2.5;
+const ROUND_TRIP_FEE = 0.002; // 0.2% for the R:R check
 
 export interface StrategyParams {
   emaFast: number;
@@ -16,7 +23,7 @@ export const DEFAULT_PARAMS: StrategyParams = {
   emaFast: 20,
   emaSlow: 50,
   stopAtr: 2,
-  takeAtr: 3,
+  takeAtr: 6,
   riskPct: 1,
 };
 
@@ -58,7 +65,14 @@ interface OpenPosition {
   qty: number;
 }
 
-// shortcut: recomputes EMA/ATR from scratch per candle (O(n²)) — switch to rolling series for large histories.
+function dayOf(openTime?: number): string {
+  return new Date(openTime ?? 0).toISOString().slice(0, 10);
+}
+
+export function shouldBlockDay(dayPnl: number, dayStartBalance: number): boolean {
+  return dayStartBalance > 0 && dayPnl <= -dayStartBalance * (DAILY_LOSS_PCT / 100);
+}
+
 export function runBacktest(
   candles: CandleLike[],
   params: StrategyParams,
@@ -72,19 +86,53 @@ export function runBacktest(
   let open: OpenPosition | null = null;
 
   const closes = candles.map((c) => c.close);
-  const startIndex = Math.max(params.emaFast, params.emaSlow);
+  const emaFast = emaSeries(closes, params.emaFast);
+  const emaSlow = emaSeries(closes, params.emaSlow);
+  const atr = atrSeries(candles, 14);
+  const adx = adxSeries(candles, 14);
+  const startIndex = Math.max(params.emaFast, params.emaSlow, 15);
+
+  let currentDay = dayOf(candles[0]?.openTime);
+  let dayStartBalance = initialBalance;
+  let dayPnl = 0;
+  let dayBlocked = false;
 
   const realize = (pnl: number) => {
     balance += pnl;
+    dayPnl += pnl;
+    if (shouldBlockDay(dayPnl, dayStartBalance)) dayBlocked = true;
     const drawdown = riskGuard.evaluateDrawdown(balance, peak);
     peak = drawdown.peakBalance.toNumber();
     maxDrawdownPct = Math.max(maxDrawdownPct, drawdown.drawdownPct.toNumber());
   };
 
+  const closeAt = (position: OpenPosition, price: number) => {
+    const exit = position.side === 'LONG' ? price * (1 - SLIPPAGE) : price * (1 + SLIPPAGE);
+    const gross = position.side === 'LONG'
+      ? (exit - position.entry) * position.qty
+      : (position.entry - exit) * position.qty;
+    const feeIn = position.entry * position.qty * FEE_PER_SIDE;
+    const feeOut = exit * position.qty * FEE_PER_SIDE;
+    const pnl = gross - feeIn - feeOut;
+    trades.push({ side: position.side, entry: position.entry, exit, pnl, pnlPct: (pnl / balance) * 100 });
+    realize(pnl);
+  };
+
   for (let i = startIndex; i < candles.length; i++) {
     const candle = candles[i];
+    const day = dayOf(candle.openTime);
+    let closedThisBar = false;
+    if (day !== currentDay) {
+      currentDay = day;
+      dayStartBalance = balance;
+      dayPnl = 0;
+      dayBlocked = false;
+    }
 
     if (open) {
+      const breakeven = breakevenStop(open.side, open.entry, open.stop, candle.close);
+      if (breakeven) open.stop = breakeven.toNumber();
+
       let exit: number | null = null;
       if (open.side === 'LONG') {
         if (candle.low <= open.stop) exit = open.stop;
@@ -94,38 +142,34 @@ export function runBacktest(
         else if (candle.low <= open.take) exit = open.take;
       }
       if (exit !== null) {
-        const pnl = open.side === 'LONG' ? (exit - open.entry) * open.qty : (open.entry - exit) * open.qty;
-        trades.push({ side: open.side, entry: open.entry, exit, pnl, pnlPct: (pnl / balance) * 100 });
-        realize(pnl);
+        closeAt(open, exit);
         open = null;
+        closedThisBar = true;
       }
     }
 
     if (riskGuard.evaluateDrawdown(balance, peak).killSwitch) {
       if (open) {
-        const pnl = open.side === 'LONG' ? (candle.close - open.entry) * open.qty : (open.entry - candle.close) * open.qty;
-        trades.push({ side: open.side, entry: open.entry, exit: candle.close, pnl, pnlPct: (pnl / balance) * 100 });
-        realize(pnl);
+        closeAt(open, candle.close);
         open = null;
+        closedThisBar = true;
       }
       break;
     }
 
-    if (!open) {
-      const emaFast = computeEma(closes.slice(0, i + 1), params.emaFast);
-      const emaSlow = computeEma(closes.slice(0, i + 1), params.emaSlow);
+    if (!open && !closedThisBar && !dayBlocked) {
       const side: 'LONG' | 'SHORT' | null =
-        emaFast > emaSlow ? 'LONG' : emaFast < emaSlow ? 'SHORT' : null;
+        emaFast[i] > emaSlow[i] ? 'LONG' : emaFast[i] < emaSlow[i] ? 'SHORT' : null;
 
-      if (side) {
-        const atr = computeAtr(candles.slice(0, i + 1), 14);
-        if (atr > 0) {
-          const entry = candle.close;
-          const stop = side === 'LONG' ? entry - params.stopAtr * atr : entry + params.stopAtr * atr;
-          const take = side === 'LONG' ? entry + params.takeAtr * atr : entry - params.takeAtr * atr;
-          const perUnit = Math.abs(entry - stop);
-          const qty = (balance * (params.riskPct / 100)) / perUnit;
-          const riskPctActual = (perUnit * qty * 100) / balance;
+      if (side && adx[i] > MIN_ADX && atr[i] > 0) {
+        const entry = side === 'LONG' ? candle.close * (1 + SLIPPAGE) : candle.close * (1 - SLIPPAGE);
+        const stop = side === 'LONG' ? entry - params.stopAtr * atr[i] : entry + params.stopAtr * atr[i];
+        const take = side === 'LONG' ? entry + params.takeAtr * atr[i] : entry - params.takeAtr * atr[i];
+        const risk = Math.abs(entry - stop);
+        const netReward = Math.abs(take - entry) - entry * ROUND_TRIP_FEE;
+        if (risk > 0 && netReward / risk >= RR_MIN) {
+          const qty = (balance * (params.riskPct / 100)) / risk;
+          const riskPctActual = (risk * qty * 100) / balance;
           if (riskGuard.isRiskInCorridor(riskPctActual)) {
             open = { side, entry, stop, take, qty };
           }
@@ -134,11 +178,9 @@ export function runBacktest(
     }
   }
 
-  if (open && closes.length > 0) {
-    const lastClose = closes[closes.length - 1];
-    const pnl = open.side === 'LONG' ? (lastClose - open.entry) * open.qty : (open.entry - lastClose) * open.qty;
-    trades.push({ side: open.side, entry: open.entry, exit: lastClose, pnl, pnlPct: (pnl / balance) * 100 });
-    realize(pnl);
+  if (open && candles.length > 0) {
+    const last = candles[candles.length - 1];
+    closeAt(open, last.close);
   }
 
   const wins = trades.filter((t) => t.pnl > 0);
