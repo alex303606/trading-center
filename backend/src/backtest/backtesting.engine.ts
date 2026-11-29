@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { BadGatewayException, BadRequestException, Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { BinanceConnector } from '../broker/binance.connector.js';
 import { PrismaService } from '../database/prisma.service.js';
@@ -224,6 +224,9 @@ export class BacktestingEngine {
 
   async run(params: BacktestParams): Promise<BacktestMetrics> {
     const symbol = params.symbol;
+    if (!symbol) {
+      throw new BadRequestException('Не указана торговая пара (symbol)');
+    }
     const interval = params.interval ?? '1h';
     const initialBalance = params.initialBalance ?? 10_000;
     const strategyParams: StrategyParams = {
@@ -235,7 +238,18 @@ export class BacktestingEngine {
       riskPct: 1,
     };
 
-    const candles = await this.broker.getCandles(symbol, interval, 1000);
+    let candles: CandleLike[];
+    try {
+      candles = await this.broker.getCandles(symbol, interval, 1000);
+    } catch (error) {
+      throw new BadGatewayException(
+        `Не удалось загрузить исторические свечи ${symbol} ${interval}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+    if (candles.length === 0) {
+      throw new BadRequestException(`Нет исторических свечей для ${symbol} ${interval}`);
+    }
+
     const { metrics } = runBacktest(candles, strategyParams, initialBalance, this.riskGuard);
 
     const firstOpenTime = candles[0]?.openTime;

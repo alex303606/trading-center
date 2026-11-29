@@ -6,7 +6,7 @@ import { TelegramNotificationService } from '../notifications/telegram-notificat
 export type TradeSide = 'LONG' | 'SHORT';
 export type Decimalish = Prisma.Decimal | number | string;
 
-export const MIN_RISK_PCT = new Prisma.Decimal(1);
+export const MIN_RISK_PCT = new Prisma.Decimal(0.1);
 export const MAX_RISK_PCT = new Prisma.Decimal(2);
 export const KILL_SWITCH_DRAWDOWN_PCT = new Prisma.Decimal(15);
 export const MIN_RR = new Prisma.Decimal(2.5);

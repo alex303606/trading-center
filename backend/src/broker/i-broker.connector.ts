@@ -46,9 +46,9 @@ export interface BrokerOrder {
 export interface BrokerOcoInput {
   symbol: string;
   side: TradeSide;
-  quantity: number;
-  stopLoss: number;
-  takeProfit: number;
+  quantity: Decimalish;
+  stopLoss: Decimalish;
+  takeProfit: Decimalish;
 }
 
 export interface BrokerTrade {

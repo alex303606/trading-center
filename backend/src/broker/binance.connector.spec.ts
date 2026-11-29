@@ -1,6 +1,7 @@
 import type { Spot } from '@binance/connector-typescript';
 import type { RiskGuardService } from '../risk/risk-guard.service.js';
-import { BinanceConnector, OrderRejectedError } from './binance.connector.js';
+import { BinanceConnector, OrderRejectedError, roundToStep } from './binance.connector.js';
+import { Prisma } from '@prisma/client';
 
 const makeConnector = (riskGuard: Partial<RiskGuardService>, client: Partial<Spot>) =>
   new BinanceConnector(riskGuard as RiskGuardService, client as Spot);
@@ -232,5 +233,119 @@ describe('BinanceConnector.market data', () => {
     expect(positions).toHaveLength(1);
     expect(positions[0].symbol).toBe('BTC');
     expect(positions[0].quantity).toBeCloseTo(0.15);
+  });
+});
+
+const step = (value: string) => new Prisma.Decimal(value);
+
+const filtersResponse = (symbol: string, stepSize: string, tickSize: string) => ({
+  symbols: [
+    {
+      symbol,
+      filters: [
+        { filterType: 'LOT_SIZE', minQty: stepSize, maxQty: '1000000', stepSize },
+        { filterType: 'PRICE_FILTER', minPrice: tickSize, maxPrice: '1000000', tickSize },
+      ],
+    },
+  ],
+});
+
+describe('roundToStep', () => {
+  it('floors a quantity down to the step size', () => {
+    expect(roundToStep(0.1234567, step('0.001'))).toBe(0.123);
+    expect(roundToStep(1.999, step('0.01'))).toBe(1.99);
+  });
+
+  it('keeps exact multiples unchanged', () => {
+    expect(roundToStep(1, step('0.001'))).toBe(1);
+    expect(roundToStep(100.5, step('0.01'))).toBe(100.5);
+  });
+
+  it('returns a plain string instead of 1e-7 notation for tiny values', () => {
+    expect(roundToStep(0.00000015, step('0.0000001'))).toBe('0.0000001');
+  });
+});
+
+describe('BinanceConnector.getSymbolFilters', () => {
+  it('reads LOT_SIZE.stepSize and PRICE_FILTER.tickSize from exchangeInformation', async () => {
+    const exchangeInformation = vi.fn().mockResolvedValue(filtersResponse('BTCUSDT', '0.00001', '0.1'));
+    const client = { exchangeInformation } as unknown as Spot;
+    const connector = makeConnector({}, client);
+
+    const filters = await connector.getSymbolFilters('BTCUSDT');
+
+    expect(exchangeInformation).toHaveBeenCalledWith({ symbol: 'BTCUSDT' });
+    expect(filters.stepSize.toString()).toBe('0.00001');
+    expect(filters.tickSize.toString()).toBe('0.1');
+  });
+
+  it('caches filters for an hour', async () => {
+    const exchangeInformation = vi.fn().mockResolvedValue(filtersResponse('BTCUSDT', '0.001', '0.01'));
+    const client = { exchangeInformation } as unknown as Spot;
+    const connector = makeConnector({}, client);
+
+    await connector.getSymbolFilters('BTCUSDT');
+    await connector.getSymbolFilters('BTCUSDT');
+
+    expect(exchangeInformation).toHaveBeenCalledTimes(1);
+  });
+
+  it('falls back to 0.001/0.01 when exchangeInformation is unavailable', async () => {
+    const client = {} as unknown as Spot;
+    const connector = makeConnector({}, client);
+
+    const filters = await connector.getSymbolFilters('BTCUSDT');
+
+    expect(filters.stepSize.toString()).toBe('0.001');
+    expect(filters.tickSize.toString()).toBe('0.01');
+  });
+});
+
+describe('BinanceConnector rounds order values to exchange filters', () => {
+  it('rounds quantity to stepSize and price to tickSize on a LIMIT order', async () => {
+    const newOrder = vi.fn().mockResolvedValue({ orderId: 1, symbol: 'BTCUSDT', status: 'NEW' });
+    const exchangeInformation = vi.fn().mockResolvedValue(filtersResponse('BTCUSDT', '0.001', '0.01'));
+    const client = { newOrder, exchangeInformation } as unknown as Spot;
+    const connector = makeConnector({ preTradeCheck: vi.fn().mockResolvedValue({ allowed: true }) }, client);
+
+    await connector.placeOrder({
+      accountId: 'acc1',
+      symbol: 'BTCUSDT',
+      side: 'LONG',
+      type: 'LIMIT',
+      quantity: 0.1234567,
+      entryPrice: 100.005,
+      stopLoss: 99,
+      takeProfit: 103,
+    });
+
+    expect(newOrder).toHaveBeenCalledWith('BTCUSDT', 'BUY', 'LIMIT', {
+      quantity: 0.123,
+      price: 100,
+    });
+  });
+
+  it('rounds OCO quantity and prices to the symbols filters', async () => {
+    const newOco = vi.fn().mockResolvedValue({ orderListId: 7 });
+    const exchangeInformation = vi.fn().mockResolvedValue(filtersResponse('BTCUSDT', '0.001', '0.01'));
+    const client = { newOco, exchangeInformation } as unknown as Spot;
+    const connector = makeConnector({}, client);
+
+    await connector.placeOcoOrder({
+      symbol: 'BTCUSDT',
+      side: 'LONG',
+      quantity: 1.23456,
+      stopLoss: 99.999,
+      takeProfit: 103.333,
+    });
+
+    expect(newOco).toHaveBeenCalledWith(
+      'BTCUSDT',
+      'SELL',
+      1.234,
+      'LIMIT_MAKER',
+      'STOP_LOSS_LIMIT',
+      { abovePrice: 103.33, belowStopPrice: 99.99, belowPrice: 99.99 },
+    );
   });
 });

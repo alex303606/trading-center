@@ -1,6 +1,8 @@
 import { Injectable, Optional } from '@nestjs/common';
 import { Interval, OrderListAboveBelowType, OrderType, Side, Spot } from '@binance/connector-typescript';
+import { Prisma } from '@prisma/client';
 import { RiskGuardService } from '../risk/risk-guard.service.js';
+import type { Decimalish } from '../risk/risk-guard.service.js';
 import type {
   BrokerBalance,
   BrokerCandle,
@@ -14,12 +16,30 @@ import type {
 } from './i-broker.connector.js';
 
 const TESTNET_BASE_URL = 'https://testnet.binance.vision';
+const FILTERS_TTL_MS = 60 * 60 * 1000;
+const FALLBACK_STEP_SIZE = '0.001';
+const FALLBACK_TICK_SIZE = '0.01';
+
+export interface SymbolFilters {
+  stepSize: Prisma.Decimal;
+  tickSize: Prisma.Decimal;
+}
 
 export class OrderRejectedError extends Error {
   constructor(reason: string) {
     super(`order rejected by risk guard: ${reason}`);
     this.name = 'OrderRejectedError';
   }
+}
+
+// Round DOWN to the exchange step. Returns a number normally, or a fixed-point
+// string when the value is < 1e-6 so `String(number)` never emits `1e-7`.
+export function roundToStep(value: Decimalish, step: Prisma.Decimal): number | string {
+  if (step.lte(0)) return Number(value);
+  const rounded = new Prisma.Decimal(value).div(step).floor().times(step);
+  const fixed = rounded.toFixed(step.decimalPlaces());
+  const numeric = Number(fixed);
+  return numeric !== 0 && Math.abs(numeric) < 1e-6 ? fixed : numeric;
 }
 
 function buildSpotClient(): Spot {
@@ -32,12 +52,48 @@ function buildSpotClient(): Spot {
 @Injectable()
 export class BinanceConnector implements IBrokerConnector {
   private readonly client: Spot;
+  private readonly filtersCache = new Map<string, { at: number; filters: SymbolFilters }>();
 
   constructor(
     private readonly riskGuard: RiskGuardService,
     @Optional() client?: Spot,
   ) {
     this.client = client ?? buildSpotClient();
+  }
+
+  async getSymbolFilters(symbol: string): Promise<SymbolFilters> {
+    const cached = this.filtersCache.get(symbol);
+    const now = Date.now();
+    if (cached && now - cached.at < FILTERS_TTL_MS) {
+      return cached.filters;
+    }
+    const filters = await this.loadSymbolFilters(symbol);
+    this.filtersCache.set(symbol, { at: now, filters });
+    return filters;
+  }
+
+  private async loadSymbolFilters(symbol: string): Promise<SymbolFilters> {
+    try {
+      const info = await this.client.exchangeInformation({ symbol });
+      const entry = info.symbols?.find((s) => s.symbol === symbol) ?? info.symbols?.[0];
+      const list = (entry?.filters ?? []) as {
+        filterType?: string;
+        stepSize?: string;
+        tickSize?: string;
+      }[];
+      const lot = list.find((f) => f.filterType === 'LOT_SIZE');
+      const price = list.find((f) => f.filterType === 'PRICE_FILTER');
+      return {
+        stepSize: new Prisma.Decimal(lot?.stepSize ?? FALLBACK_STEP_SIZE),
+        tickSize: new Prisma.Decimal(price?.tickSize ?? FALLBACK_TICK_SIZE),
+      };
+    } catch {
+      // exchangeInfo unavailable (offline/test) — safe defaults keep orders working.
+      return {
+        stepSize: new Prisma.Decimal(FALLBACK_STEP_SIZE),
+        tickSize: new Prisma.Decimal(FALLBACK_TICK_SIZE),
+      };
+    }
   }
 
   async getBalance(asset?: string): Promise<BrokerBalance[]> {
@@ -102,12 +158,14 @@ export class BinanceConnector implements IBrokerConnector {
       throw new OrderRejectedError(check.reason ?? 'order rejected');
     }
 
+    const filters = await this.getSymbolFilters(input.symbol);
     const side = input.side === 'LONG' ? Side.BUY : Side.SELL;
     const type = input.type === 'MARKET' ? OrderType.MARKET : OrderType.LIMIT;
+    // Values are sent as strings where needed to avoid `1e-7` notation (SDK builds a query string).
     const order = await this.client.newOrder(input.symbol, side, type, {
-      quantity: Number(input.quantity),
-      ...(input.type === 'LIMIT' ? { price: Number(input.entryPrice) } : {}),
-    });
+      quantity: roundToStep(input.quantity, filters.stepSize),
+      ...(input.type === 'LIMIT' ? { price: roundToStep(input.entryPrice, filters.tickSize) } : {}),
+    } as never);
 
     // Attach a protective OCO (stop-loss + take-profit) on the exchange side.
     // Best effort: the entry is already live, a failure is reported, not thrown.
@@ -118,9 +176,9 @@ export class BinanceConnector implements IBrokerConnector {
         await this.placeOcoOrder({
           symbol: input.symbol,
           side: input.side,
-          quantity: Number(input.quantity),
-          stopLoss: Number(input.stopLoss),
-          takeProfit: Number(input.takeProfit),
+          quantity: input.quantity,
+          stopLoss: input.stopLoss,
+          takeProfit: input.takeProfit,
         });
         ocoPlaced = true;
       } catch (error) {
@@ -138,15 +196,21 @@ export class BinanceConnector implements IBrokerConnector {
   }
 
   async placeOcoOrder(input: BrokerOcoInput): Promise<unknown> {
+    const filters = await this.getSymbolFilters(input.symbol);
     const side = input.side === 'LONG' ? Side.SELL : Side.BUY;
     const aboveType =
       input.side === 'LONG' ? OrderListAboveBelowType.LIMIT_MAKER : OrderListAboveBelowType.STOP_LOSS_LIMIT;
     const belowType =
       input.side === 'LONG' ? OrderListAboveBelowType.STOP_LOSS_LIMIT : OrderListAboveBelowType.LIMIT_MAKER;
+
+    const quantity = roundToStep(input.quantity, filters.stepSize);
+    const stopLoss = roundToStep(input.stopLoss, filters.tickSize);
+    const takeProfit = roundToStep(input.takeProfit, filters.tickSize);
     const options =
       input.side === 'LONG'
-        ? { abovePrice: input.takeProfit, belowStopPrice: input.stopLoss, belowPrice: input.stopLoss }
-        : { aboveStopPrice: input.stopLoss, abovePrice: input.stopLoss, belowPrice: input.takeProfit };
-    return this.client.newOco(input.symbol, side, input.quantity, aboveType, belowType, options);
+        ? { abovePrice: takeProfit, belowStopPrice: stopLoss, belowPrice: stopLoss }
+        : { aboveStopPrice: stopLoss, abovePrice: stopLoss, belowPrice: takeProfit };
+
+    return this.client.newOco(input.symbol, side, quantity as never, aboveType, belowType, options as never);
   }
 }
