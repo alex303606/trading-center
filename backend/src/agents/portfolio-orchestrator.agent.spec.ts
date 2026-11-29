@@ -5,7 +5,7 @@ import type { LlmClient } from './llm.client.js';
 import type { NewsSentimentAgent } from './news-sentiment.agent.js';
 import type { QuantAnalystAgent } from './quant-analyst.agent.js';
 import type { TelegramNotificationService } from '../notifications/telegram-notification.service.js';
-import { enforceSpotOnly, PortfolioOrchestratorAgent } from './portfolio-orchestrator.agent.js';
+import { enforceSpotOnly, PortfolioOrchestratorAgent, sizePosition } from './portfolio-orchestrator.agent.js';
 
 const CANDLES = [{ open: 100, high: 101, low: 99, close: 100.5, volume: 1 }];
 
@@ -189,5 +189,20 @@ describe('PortfolioOrchestratorAgent.decide', () => {
     expect(decision.orderPlaced).toBe(false);
     expect(decision.orderError).toContain('order rejected by risk guard');
     expect(prisma.agentDecisionLog.create).toHaveBeenCalled();
+  });
+});
+
+describe('sizePosition (auto notional limit)', () => {
+  it('caps the quantity at 95% of free USDT', () => {
+    // 1.5% risk gives 10 units; freeUsdt 500 caps notional at 475 → 4.75 units
+    expect(sizePosition(1000, 100, 98.5, 500)).toBeCloseTo(4.75, 4);
+  });
+
+  it('keeps the risk-based size when free USDT is plenty', () => {
+    expect(sizePosition(1000, 100, 98.5, 10000)).toBeCloseTo(10, 4);
+  });
+
+  it('ignores the cap when freeUsdt is not provided', () => {
+    expect(sizePosition(1000, 100, 98.5)).toBeCloseTo(10, 4);
   });
 });

@@ -9,12 +9,14 @@ import { QuantAnalystAgent, normalizeQuantReport, QuantReport } from './quant-an
 import { CandleLike } from './technical.js';
 
 const DEFAULT_RISK_PCT = 1.5;
+const MAX_NOTIONAL_RATIO = 0.95; // leave a 5% buffer for fees
 
 export interface OrchestratorInput {
   accountId: string;
   symbol: string;
   candles: CandleLike[];
   candles4h?: CandleLike[];
+  freeUsdt?: number;
 }
 
 export interface OrchestratorDecision extends QuantReport {
@@ -42,10 +44,20 @@ export function enforceSpotOnly(report: QuantReport): QuantReport {
   return report;
 }
 
-function sizePosition(balance: number, entryPrice: number, stopLoss: number): number {
+export function sizePosition(
+  balance: number,
+  entryPrice: number,
+  stopLoss: number,
+  freeUsdt?: number,
+): number {
   const perUnit = Math.abs(entryPrice - stopLoss);
   if (!Number.isFinite(perUnit) || perUnit <= 0) return 0;
-  return (balance * (DEFAULT_RISK_PCT / 100)) / perUnit;
+  let quantity = (balance * (DEFAULT_RISK_PCT / 100)) / perUnit;
+  if (freeUsdt != null && entryPrice > 0) {
+    const maxQuantity = (freeUsdt * MAX_NOTIONAL_RATIO) / entryPrice;
+    if (quantity > maxQuantity) quantity = maxQuantity;
+  }
+  return quantity;
 }
 
 @Injectable()
@@ -95,7 +107,12 @@ export class PortfolioOrchestratorAgent {
     let orderPlaced = false;
     let orderError: string | null = null;
     if (!newsVeto && decision.action !== 'HOLD' && !position) {
-      const quantity = sizePosition(Number(balance), decision.entryPrice, decision.stopLoss);
+      const quantity = sizePosition(
+        Number(balance),
+        decision.entryPrice,
+        decision.stopLoss,
+        input.freeUsdt,
+      );
       try {
         await this.broker.placeOrder({
           accountId: input.accountId,

@@ -23,8 +23,8 @@ export interface MarketRegime {
 }
 
 const QUANT_SYSTEM =
-  'You are a quantitative trading analyst. Given OHLCV candles and technical metrics, ' +
-  'find a trade setup. For a LONG: base stopLoss on entryPrice - 1.5 * ATR14 and ' +
+  'You are a quantitative trading analyst. Given 1h OHLCV candles and technical metrics ' +
+  '(with a 4h trend regime for confirmation), find a trade setup. For a LONG: base stopLoss on entryPrice - 1.5 * ATR14 and ' +
   'takeProfit no closer than entryPrice + 4.0 * ATR14 (so the net R:R after fees stays above 2.5). ' +
   'Respond with JSON only: ' +
   '{"action":"LONG"|"SHORT"|"HOLD","entryPrice":number,"stopLoss":number,"takeProfit":number,"confidence":number,"reasoning":string}. ' +

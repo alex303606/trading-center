@@ -13,6 +13,8 @@ import { MarketScreenerService } from './market-screener.service.js';
 
 export const MAX_OPEN_POSITIONS = 3;
 export const MAX_PORTFOLIO_RISK_PCT = 4.5;
+const MAIN_TIMEFRAME = '1h';
+const TREND_TIMEFRAME = '4h';
 
 export interface CycleResult {
   status: 'completed' | 'skipped' | 'failed';
@@ -144,6 +146,10 @@ export class TradingCycleWorker {
   }
 
   private async scanSymbols(accountId: string, symbols: string[], equity: number): Promise<number> {
+    const balances = await this.broker.getBalance();
+    const usdt = balances.find((b) => b.asset === 'USDT');
+    const freeUsdt = usdt ? Number(usdt.free) : 0;
+
     let entries = 0;
     for (const symbol of symbols) {
       const open = await this.prisma.position.findMany({
@@ -152,9 +158,15 @@ export class TradingCycleWorker {
       if (open.length >= MAX_OPEN_POSITIONS) break;
       if (this.portfolioRiskPct(open, equity) >= MAX_PORTFOLIO_RISK_PCT) break;
 
-      const candles = await this.broker.getCandles(symbol, '1h', 100);
-      const candles4h = await this.broker.getCandles(symbol, '4h', 100);
-      const decision = await this.orchestrator.decide({ accountId, symbol, candles, candles4h });
+      const candles = await this.broker.getCandles(symbol, MAIN_TIMEFRAME, 100);
+      const candles4h = await this.broker.getCandles(symbol, TREND_TIMEFRAME, 100);
+      const decision = await this.orchestrator.decide({
+        accountId,
+        symbol,
+        candles,
+        candles4h,
+        freeUsdt,
+      });
       if (decision.orderPlaced) entries += 1;
     }
     return entries;

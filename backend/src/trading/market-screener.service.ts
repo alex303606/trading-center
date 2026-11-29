@@ -18,6 +18,13 @@ export const DEFAULT_MIN_QUOTE_VOLUME_USDT = 100_000_000;
 export const SCREENER_TOP_N = 5;
 const CACHE_TTL_MS = 60 * 60 * 1000;
 
+function whitelistSymbols(): string[] {
+  return (process.env.TRADING_WHITELIST ?? '')
+    .split(',')
+    .map((s) => s.trim().toUpperCase())
+    .filter((s) => s.length > 0);
+}
+
 export interface ScreenedSymbol {
   symbol: string;
   quoteVolume: number;
@@ -51,11 +58,14 @@ export class MarketScreenerService {
     return [...new Set([...screened.map((s) => s.symbol), ...open.map((p) => p.symbol)])];
   }
 
-  async screen(universe: string[] = UNIVERSE_SYMBOLS, minVolume?: number): Promise<ScreenedSymbol[]> {
+  async screen(universe?: string[], minVolume?: number): Promise<ScreenedSymbol[]> {
     const threshold = minVolume ?? Number(process.env.MIN_QUOTE_VOLUME_USDT ?? DEFAULT_MIN_QUOTE_VOLUME_USDT);
+    const whitelist = whitelistSymbols();
+    const useWhitelist = universe == null && whitelist.length > 0;
+    const symbols = universe ?? (useWhitelist ? whitelist : UNIVERSE_SYMBOLS);
     const scored: ScreenedSymbol[] = [];
 
-    for (const symbol of universe) {
+    for (const symbol of symbols) {
       try {
         const [ticker, candles] = await Promise.all([
           this.broker.getTicker24h(symbol),
@@ -75,6 +85,7 @@ export class MarketScreenerService {
       }
     }
 
-    return scored.sort((a, b) => b.atrPct - a.atrPct).slice(0, SCREENER_TOP_N);
+    scored.sort((a, b) => b.atrPct - a.atrPct || b.quoteVolume - a.quoteVolume);
+    return useWhitelist ? scored : scored.slice(0, SCREENER_TOP_N);
   }
 }

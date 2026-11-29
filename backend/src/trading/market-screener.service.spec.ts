@@ -30,6 +30,10 @@ const makeScreener = (tickers: Record<string, number>, ranges: Record<string, nu
   return { service, prisma, broker };
 };
 
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
+
 describe('MarketScreenerService.screen', () => {
   it('filters by quote volume and ranks the top 5 by ATR%', async () => {
     const { service } = makeScreener(
@@ -52,6 +56,19 @@ describe('MarketScreenerService.screen', () => {
     expect(screened[0].atrPct).toBeCloseTo(10, 1);
   });
 
+  it('uses TRADING_WHITELIST when set', async () => {
+    vi.stubEnv('TRADING_WHITELIST', 'BTCUSDT,ETHUSDT');
+    const { service } = makeScreener(
+      { BTCUSDT: 2e8, ETHUSDT: 3e8, SOLUSDT: 9e8 },
+      { BTCUSDT: 1, ETHUSDT: 2, SOLUSDT: 10 },
+    );
+
+    const screened = await service.screen();
+
+    // SOLUSDT excluded: only the whitelist is screened, ranked by ATR%
+    expect(screened.map((s) => s.symbol)).toEqual(['ETHUSDT', 'BTCUSDT']);
+  });
+
   it('survives a broken symbol without stopping the screen', async () => {
     const { service, broker } = makeScreener({ A: 2e8, B: 3e8 }, { A: 1, B: 2 });
     broker.getTicker24h.mockImplementation(async (symbol: string) => {
@@ -67,6 +84,7 @@ describe('MarketScreenerService.screen', () => {
 
 describe('MarketScreenerService.pickSymbols', () => {
   it('always includes symbols with open positions', async () => {
+    vi.stubEnv('TRADING_WHITELIST', '');
     const tickers: Record<string, number> = {};
     const ranges: Record<string, number> = {};
     UNIVERSE_SYMBOLS.slice(0, 5).forEach((symbol, i) => {
@@ -83,6 +101,7 @@ describe('MarketScreenerService.pickSymbols', () => {
   });
 
   it('caches the screen for an hour', async () => {
+    vi.stubEnv('TRADING_WHITELIST', '');
     const { service, broker } = makeScreener({ A: 2e8, B: 3e8 }, { A: 1, B: 2 });
 
     await service.pickSymbols();
