@@ -1,0 +1,324 @@
+import { Prisma, RiskIncidentType } from '@prisma/client';
+import type { PrismaService } from '../database/prisma.service.js';
+import { RiskGuardService } from './risk-guard.service.js';
+
+const dec = (value: string | number) => new Prisma.Decimal(value);
+
+function makeService() {
+  const prisma = {
+    exchangeAccount: { findUnique: vi.fn() },
+    riskState: { findUnique: vi.fn(), upsert: vi.fn() },
+    riskIncident: { create: vi.fn() },
+  };
+  return { service: new RiskGuardService(prisma as unknown as PrismaService), prisma };
+}
+
+describe('RiskGuardService.stopLoss validation', () => {
+  const service = new RiskGuardService({} as unknown as PrismaService);
+
+  it('rejects a missing stopLoss immediately', () => {
+    expect(service.validateStopLoss('LONG', 100, null).allowed).toBe(false);
+    expect(service.validateStopLoss('LONG', 100, undefined).allowed).toBe(false);
+  });
+
+  it('rejects zero and negative stopLoss', () => {
+    expect(service.validateStopLoss('LONG', 100, 0).allowed).toBe(false);
+    expect(service.validateStopLoss('LONG', 100, -5).allowed).toBe(false);
+  });
+
+  it('LONG: stop must be strictly below entry', () => {
+    expect(service.validateStopLoss('LONG', 100, 100).allowed).toBe(false);
+    expect(service.validateStopLoss('LONG', 100, 101).allowed).toBe(false);
+    expect(service.validateStopLoss('LONG', 100, 99).allowed).toBe(true);
+  });
+
+  it('SHORT: stop must be strictly above entry', () => {
+    expect(service.validateStopLoss('SHORT', 100, 100).allowed).toBe(false);
+    expect(service.validateStopLoss('SHORT', 100, 99).allowed).toBe(false);
+    expect(service.validateStopLoss('SHORT', 100, 101).allowed).toBe(true);
+  });
+});
+
+describe('RiskGuardService.max loss and risk corridor', () => {
+  const service = new RiskGuardService({} as unknown as PrismaService);
+
+  it('computes loss as price distance times quantity (no leverage)', () => {
+    expect(service.computeMaxLoss(100, 99, 1).toFixed(8)).toBe('1.00000000');
+    expect(service.computeMaxLoss(100, 101, 2).toFixed(8)).toBe('2.00000000');
+    expect(service.computeMaxLoss(100, 95, 0.1).toFixed(8)).toBe('0.50000000');
+  });
+
+  it('computes required margin as entry * quantity / leverage', () => {
+    expect(service.computeRequiredMargin(100, 10, 1).toFixed(8)).toBe('1000.00000000');
+    expect(service.computeRequiredMargin(100, 10, 10).toFixed(8)).toBe('100.00000000');
+    expect(service.computeRequiredMargin(100, 20, 1).toFixed(8)).toBe('2000.00000000');
+  });
+
+  it('0.9% risk is below the corridor and rejected', () => {
+    const riskPct = service.computeRiskPct(9, 1000);
+    expect(riskPct.toFixed(4)).toBe('0.9000');
+    expect(service.isRiskInCorridor(riskPct)).toBe(false);
+  });
+
+  it('1.0% risk sits on the lower bound and is accepted', () => {
+    const riskPct = service.computeRiskPct(10, 1000);
+    expect(riskPct.toFixed(4)).toBe('1.0000');
+    expect(service.isRiskInCorridor(riskPct)).toBe(true);
+  });
+
+  it('1.5% risk is inside the corridor and accepted', () => {
+    const riskPct = service.computeRiskPct(15, 1000);
+    expect(riskPct.toFixed(4)).toBe('1.5000');
+    expect(service.isRiskInCorridor(riskPct)).toBe(true);
+  });
+
+  it('2.0% risk sits on the upper bound and is accepted', () => {
+    const riskPct = service.computeRiskPct(20, 1000);
+    expect(riskPct.toFixed(4)).toBe('2.0000');
+    expect(service.isRiskInCorridor(riskPct)).toBe(true);
+  });
+
+  it('2.1% risk is above the corridor and rejected', () => {
+    const riskPct = service.computeRiskPct(21, 1000);
+    expect(riskPct.toFixed(4)).toBe('2.1000');
+    expect(service.isRiskInCorridor(riskPct)).toBe(false);
+  });
+});
+
+describe('RiskGuardService.evaluateRisk (balance 1000, leverage 1)', () => {
+  const service = new RiskGuardService({} as unknown as PrismaService);
+  const base = { side: 'LONG' as const, entryPrice: 100, quantity: 10 };
+
+  it('rejects a 0.9% trade', () => {
+    const result = service.evaluateRisk({ ...base, stopLoss: 99.1 }, 1000);
+    expect(result.allowed).toBe(false);
+    expect(result.riskPct?.toFixed(4)).toBe('0.9000');
+  });
+
+  it('accepts a 1.0% trade', () => {
+    const result = service.evaluateRisk({ ...base, stopLoss: 99 }, 1000);
+    expect(result.allowed).toBe(true);
+    expect(result.riskPct?.toFixed(4)).toBe('1.0000');
+  });
+
+  it('accepts a 1.5% trade', () => {
+    const result = service.evaluateRisk({ ...base, stopLoss: 98.5 }, 1000);
+    expect(result.allowed).toBe(true);
+    expect(result.riskPct?.toFixed(4)).toBe('1.5000');
+  });
+
+  it('accepts a 2.0% trade', () => {
+    const result = service.evaluateRisk({ ...base, stopLoss: 98 }, 1000);
+    expect(result.allowed).toBe(true);
+    expect(result.riskPct?.toFixed(4)).toBe('2.0000');
+  });
+
+  it('rejects a 2.1% trade', () => {
+    const result = service.evaluateRisk({ ...base, stopLoss: 97.9 }, 1000);
+    expect(result.allowed).toBe(false);
+    expect(result.riskPct?.toFixed(4)).toBe('2.1000');
+  });
+
+  it('rejects a missing stopLoss regardless of the numbers', () => {
+    const result = service.evaluateRisk({ ...base, stopLoss: null }, 1000);
+    expect(result.allowed).toBe(false);
+    expect(result.reason).toBe('stopLoss is required');
+  });
+});
+
+describe('RiskGuardService.evaluateRisk margin check', () => {
+  const service = new RiskGuardService({} as unknown as PrismaService);
+
+  it('rejects when required margin exceeds the balance', () => {
+    // risk 1.0% (in corridor) but margin 100 * 20 = 2000 > 1000.
+    const result = service.evaluateRisk(
+      { side: 'LONG', entryPrice: 100, stopLoss: 99.5, quantity: 20 },
+      1000,
+    );
+    expect(result.allowed).toBe(false);
+    expect(result.reason).toContain('insufficient margin');
+    expect(result.requiredMargin?.toFixed(8)).toBe('2000.00000000');
+  });
+
+  it('leverage reduces required margin without changing max loss', () => {
+    const result = service.evaluateRisk(
+      { side: 'LONG', entryPrice: 100, stopLoss: 99.5, quantity: 20, leverage: 2 },
+      1000,
+    );
+    expect(result.allowed).toBe(true);
+    expect(result.maxLoss?.toFixed(8)).toBe('10.00000000');
+    expect(result.requiredMargin?.toFixed(8)).toBe('1000.00000000');
+  });
+
+  it('rejects non-positive leverage', () => {
+    const result = service.evaluateRisk(
+      { side: 'LONG', entryPrice: 100, stopLoss: 98.5, quantity: 10, leverage: 0 },
+      1000,
+    );
+    expect(result.allowed).toBe(false);
+    expect(result.reason).toBe('leverage must be positive');
+  });
+});
+
+describe('RiskGuardService.evaluateDrawdown (kill switch at >= 15%)', () => {
+  const service = new RiskGuardService({} as unknown as PrismaService);
+
+  it('14.9% drawdown does not trigger the kill switch', () => {
+    const result = service.evaluateDrawdown(8510, 10000);
+    expect(result.drawdownPct.toFixed(4)).toBe('14.9000');
+    expect(result.killSwitch).toBe(false);
+    expect(result.peakBalance.toFixed(8)).toBe('10000.00000000');
+  });
+
+  it('15.0% drawdown triggers the kill switch', () => {
+    const result = service.evaluateDrawdown(8500, 10000);
+    expect(result.drawdownPct.toFixed(4)).toBe('15.0000');
+    expect(result.killSwitch).toBe(true);
+    expect(result.peakBalance.toFixed(8)).toBe('10000.00000000');
+  });
+
+  it('a growing balance raises the peak and resets drawdown to 0', () => {
+    const result = service.evaluateDrawdown(12000, 10000);
+    expect(result.peakBalance.toFixed(8)).toBe('12000.00000000');
+    expect(result.drawdownPct.toFixed(4)).toBe('0.0000');
+    expect(result.killSwitch).toBe(false);
+  });
+});
+
+describe('RiskGuardService.preTradeCheck', () => {
+  it('blocks every trade when the Kill-Switch is active', async () => {
+    const { service, prisma } = makeService();
+    prisma.exchangeAccount.findUnique.mockResolvedValue({ id: 'acc1', balance: dec(1000) });
+    prisma.riskState.findUnique.mockResolvedValue({ id: 'rs1', killSwitchActive: true });
+
+    const result = await service.preTradeCheck('acc1', {
+      side: 'LONG',
+      entryPrice: 100,
+      stopLoss: 98.5,
+      quantity: 10,
+    });
+    expect(result.allowed).toBe(false);
+    expect(result.reason).toContain('Kill-Switch');
+    expect(prisma.riskIncident.create).not.toHaveBeenCalled();
+  });
+
+  it('records a RiskIncident when risk is outside the corridor', async () => {
+    const { service, prisma } = makeService();
+    prisma.exchangeAccount.findUnique.mockResolvedValue({ id: 'acc1', balance: dec(1000) });
+    prisma.riskState.findUnique.mockResolvedValue(null);
+
+    const result = await service.preTradeCheck('acc1', {
+      side: 'LONG',
+      entryPrice: 100,
+      stopLoss: 99.1,
+      quantity: 10,
+    });
+    expect(result.allowed).toBe(false);
+    expect(prisma.riskIncident.create).toHaveBeenCalledTimes(1);
+    expect(prisma.riskIncident.create.mock.calls[0][0].data.type).toBe(
+      RiskIncidentType.MAX_RISK_EXCEEDED,
+    );
+  });
+
+  it('allows an in-corridor trade without incidents', async () => {
+    const { service, prisma } = makeService();
+    prisma.exchangeAccount.findUnique.mockResolvedValue({ id: 'acc1', balance: dec(1000) });
+    prisma.riskState.findUnique.mockResolvedValue(null);
+
+    const result = await service.preTradeCheck('acc1', {
+      side: 'LONG',
+      entryPrice: 100,
+      stopLoss: 98.5,
+      quantity: 10,
+    });
+    expect(result.allowed).toBe(true);
+    expect(prisma.riskIncident.create).not.toHaveBeenCalled();
+  });
+
+  it('rejects when the account does not exist', async () => {
+    const { service, prisma } = makeService();
+    prisma.exchangeAccount.findUnique.mockResolvedValue(null);
+
+    const result = await service.preTradeCheck('missing', {
+      side: 'LONG',
+      entryPrice: 100,
+      stopLoss: 98.5,
+      quantity: 10,
+    });
+    expect(result.allowed).toBe(false);
+    expect(result.reason).toBe('account not found');
+  });
+});
+
+describe('RiskGuardService.refreshRiskState', () => {
+  it('activates the Kill-Switch and logs an incident at 15% drawdown', async () => {
+    const { service, prisma } = makeService();
+    prisma.riskState.findUnique.mockResolvedValue({
+      id: 'rs1',
+      exchangeAccountId: 'acc1',
+      peakBalance: dec(10000),
+      killSwitchActive: false,
+    });
+    prisma.riskState.upsert.mockResolvedValue({ id: 'rs1' });
+
+    await service.refreshRiskState('acc1', 8500);
+
+    const upsert = prisma.riskState.upsert.mock.calls[0][0];
+    expect(upsert.update.killSwitchActive).toBe(true);
+    expect(upsert.update.peakBalance.toFixed(8)).toBe('10000.00000000');
+    expect(upsert.update.drawdownPct.toFixed(4)).toBe('15.0000');
+    expect(prisma.riskIncident.create).toHaveBeenCalledTimes(1);
+    expect(prisma.riskIncident.create.mock.calls[0][0].data.type).toBe(
+      RiskIncidentType.KILL_SWITCH,
+    );
+  });
+
+  it('stays silent at 14.9% drawdown', async () => {
+    const { service, prisma } = makeService();
+    prisma.riskState.findUnique.mockResolvedValue({
+      id: 'rs1',
+      exchangeAccountId: 'acc1',
+      peakBalance: dec(10000),
+      killSwitchActive: false,
+    });
+    prisma.riskState.upsert.mockResolvedValue({ id: 'rs1' });
+
+    await service.refreshRiskState('acc1', 8510);
+
+    const upsert = prisma.riskState.upsert.mock.calls[0][0];
+    expect(upsert.update.killSwitchActive).toBeUndefined();
+    expect(upsert.update.drawdownPct.toFixed(4)).toBe('14.9000');
+    expect(prisma.riskIncident.create).not.toHaveBeenCalled();
+  });
+
+  it('never auto-resets an active Kill-Switch on recovery', async () => {
+    const { service, prisma } = makeService();
+    prisma.riskState.findUnique.mockResolvedValue({
+      id: 'rs1',
+      exchangeAccountId: 'acc1',
+      peakBalance: dec(10000),
+      killSwitchActive: true,
+    });
+    prisma.riskState.upsert.mockResolvedValue({ id: 'rs1' });
+
+    await service.refreshRiskState('acc1', 12000);
+
+    const upsert = prisma.riskState.upsert.mock.calls[0][0];
+    expect(upsert.update.killSwitchActive).toBeUndefined();
+    expect(upsert.update.peakBalance.toFixed(8)).toBe('12000.00000000');
+    expect(prisma.riskIncident.create).not.toHaveBeenCalled();
+  });
+
+  it('creates the initial RiskState from the first balance', async () => {
+    const { service, prisma } = makeService();
+    prisma.riskState.findUnique.mockResolvedValue(null);
+    prisma.riskState.upsert.mockResolvedValue({ id: 'rs1' });
+
+    await service.refreshRiskState('acc1', 5000);
+
+    const upsert = prisma.riskState.upsert.mock.calls[0][0];
+    expect(upsert.create.exchangeAccountId).toBe('acc1');
+    expect(upsert.create.peakBalance.toFixed(8)).toBe('5000.00000000');
+    expect(upsert.create.killSwitchActive).toBe(false);
+  });
+});

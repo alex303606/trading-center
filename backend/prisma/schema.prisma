@@ -1,0 +1,335 @@
+// Risk invariants (AGENTS.md): 1-2% risk per trade with mandatory stopLoss,
+// Kill-Switch at 15% drawdown from peak, ProfitSweep at 20% of net profit.
+// shortcut: Candle + BacktestRun stay Float (bulk OHLCV + Phase-3 backtest) until real funds.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum ExchangeEnvironment {
+  TESTNET
+  MAINNET
+}
+
+enum OrderSide {
+  BUY
+  SELL
+}
+
+enum OrderType {
+  MARKET
+  LIMIT
+  STOP_LOSS
+  TAKE_PROFIT
+}
+
+enum OrderStatus {
+  NEW
+  PARTIALLY_FILLED
+  FILLED
+  CANCELED
+  REJECTED
+  EXPIRED
+}
+
+enum PositionStatus {
+  OPEN
+  CLOSED
+}
+
+enum StrategyStatus {
+  ACTIVE
+  PAUSED
+  ARCHIVED
+}
+
+enum BacktestStatus {
+  PENDING
+  RUNNING
+  COMPLETED
+  FAILED
+}
+
+enum RiskIncidentType {
+  DRAWDOWN
+  KILL_SWITCH
+  MAX_RISK_EXCEEDED
+  STOP_LOSS_MISSING
+  PROFIT_SWEEP
+}
+
+enum ProfitSweepStatus {
+  PENDING
+  EXECUTED
+  FAILED
+}
+
+enum Criticality {
+  LOW
+  MEDIUM
+  HIGH
+  CRITICAL
+}
+
+enum AgentRole {
+  QUANT_ANALYST
+  NEWS_SENTIMENT
+  PORTFOLIO_ORCHESTRATOR
+}
+
+model ExchangeAccount {
+  id          String              @id @default(uuid())
+  name        String
+  exchange    String              @default("BINANCE")
+  environment ExchangeEnvironment
+  // Encrypt apiKey/apiSecret at rest before storing real credentials.
+  apiKey      String
+  apiSecret   String
+  balance     Decimal             @default(0) @db.Decimal(20, 8)
+  isActive    Boolean             @default(true)
+  createdAt   DateTime            @default(now())
+  updatedAt   DateTime            @updatedAt
+
+  positions       Position[]
+  orders          Order[]
+  trades          Trade[]
+  riskState       RiskState?
+  riskIncidents   RiskIncident[]
+  profitSweeps    ProfitSweepRecord[]
+  equitySnapshots EquitySnapshot[]
+}
+
+model Candle {
+  id        String   @id @default(uuid())
+  symbol    String
+  interval  String
+  openTime  DateTime
+  open      Float
+  high      Float
+  low       Float
+  close     Float
+  volume    Float
+  closeTime DateTime
+
+  @@unique([symbol, interval, openTime])
+}
+
+model MarketNews {
+  id          String      @id @default(uuid())
+  source      String
+  headline    String
+  url         String
+  tickers     String[]
+  sentiment   Float?
+  veto        Boolean     @default(false)
+  criticality Criticality
+  publishedAt DateTime
+  fetchedAt   DateTime    @default(now())
+
+  decisionLogs AgentDecisionLog[]
+
+  @@unique([source, url])
+  @@index([publishedAt])
+}
+
+model Strategy {
+  id          String         @id @default(uuid())
+  name        String
+  description String?
+  symbol      String?
+  parameters  Json           @default("{}")
+  status      StrategyStatus @default(ACTIVE)
+  createdAt   DateTime       @default(now())
+  updatedAt   DateTime       @updatedAt
+
+  backtestRuns BacktestRun[]
+  positions    Position[]
+  trades       Trade[]
+  orders       Order[]
+}
+
+model BacktestRun {
+  id                 String         @id @default(uuid())
+  strategyId         String
+  symbol             String
+  interval           String
+  startDate          DateTime
+  endDate            DateTime
+  initialBalance     Float
+  finalBalance       Float?
+  totalReturnPct     Float?
+  maxDrawdownPct     Float?
+  winRate            Float?
+  tradeCount         Int            @default(0)
+  status             BacktestStatus @default(PENDING)
+  parametersSnapshot Json           @default("{}")
+  results            Json?
+  createdAt          DateTime       @default(now())
+  finishedAt         DateTime?
+
+  strategy Strategy @relation(fields: [strategyId], references: [id], onDelete: Cascade)
+
+  @@index([strategyId])
+}
+
+model Order {
+  id                String      @id @default(uuid())
+  externalId        String?     @unique
+  exchangeAccountId String
+  strategyId        String?
+  positionId        String?
+  symbol            String
+  side              OrderSide
+  type              OrderType
+  status            OrderStatus @default(NEW)
+  price             Decimal?    @db.Decimal(20, 8)
+  quantity          Decimal     @db.Decimal(20, 8)
+  executedQty       Decimal     @default(0) @db.Decimal(20, 8)
+  stopLoss          Decimal     @db.Decimal(20, 8)
+  takeProfit        Decimal?    @db.Decimal(20, 8)
+  createdAt         DateTime    @default(now())
+  updatedAt         DateTime    @updatedAt
+
+  account  ExchangeAccount @relation(fields: [exchangeAccountId], references: [id], onDelete: Cascade)
+  strategy Strategy?       @relation(fields: [strategyId], references: [id])
+  position Position?       @relation(fields: [positionId], references: [id])
+
+  @@index([exchangeAccountId])
+  @@index([symbol])
+}
+
+model Position {
+  id                String         @id @default(uuid())
+  exchangeAccountId String
+  strategyId        String?
+  symbol            String
+  side              OrderSide
+  quantity          Decimal        @db.Decimal(20, 8)
+  entryPrice        Decimal        @db.Decimal(20, 8)
+  stopLoss          Decimal        @db.Decimal(20, 8)
+  takeProfit        Decimal?       @db.Decimal(20, 8)
+  status            PositionStatus @default(OPEN)
+  openedAt          DateTime       @default(now())
+  closedAt          DateTime?
+  updatedAt         DateTime       @updatedAt
+
+  account  ExchangeAccount @relation(fields: [exchangeAccountId], references: [id], onDelete: Cascade)
+  strategy Strategy?       @relation(fields: [strategyId], references: [id])
+  orders   Order[]
+
+  @@index([exchangeAccountId, symbol])
+}
+
+model Trade {
+  id                String    @id @default(uuid())
+  exchangeAccountId String
+  strategyId        String?
+  symbol            String
+  side              OrderSide
+  quantity          Decimal   @db.Decimal(20, 8)
+  entryPrice        Decimal   @db.Decimal(20, 8)
+  exitPrice         Decimal   @db.Decimal(20, 8)
+  stopLoss          Decimal   @db.Decimal(20, 8)
+  takeProfit        Decimal?  @db.Decimal(20, 8)
+  fee               Decimal   @default(0) @db.Decimal(20, 8)
+  netProfit         Decimal   @db.Decimal(20, 8)
+  pnlPct            Decimal   @db.Decimal(10, 4)
+  openedAt          DateTime
+  closedAt          DateTime
+  createdAt         DateTime  @default(now())
+
+  account      ExchangeAccount     @relation(fields: [exchangeAccountId], references: [id], onDelete: Cascade)
+  strategy     Strategy?           @relation(fields: [strategyId], references: [id])
+  decisionLogs AgentDecisionLog[]
+  profitSweeps ProfitSweepRecord[]
+
+  @@index([exchangeAccountId])
+  @@index([symbol, closedAt])
+}
+
+model RiskState {
+  id                    String    @id @default(uuid())
+  exchangeAccountId     String    @unique
+  peakBalance           Decimal   @db.Decimal(20, 8)
+  currentEquity         Decimal   @db.Decimal(20, 8)
+  drawdownPct           Decimal   @default(0) @db.Decimal(10, 4)
+  killSwitchActive      Boolean   @default(false)
+  killSwitchActivatedAt DateTime?
+  killSwitchReason      String?
+  updatedAt             DateTime  @updatedAt
+
+  account   ExchangeAccount @relation(fields: [exchangeAccountId], references: [id], onDelete: Cascade)
+  incidents RiskIncident[]
+}
+
+model RiskIncident {
+  id                String           @id @default(uuid())
+  exchangeAccountId String
+  riskStateId       String?
+  type              RiskIncidentType
+  severity          Criticality      @default(MEDIUM)
+  message           String
+  data              Json?
+  occurredAt        DateTime         @default(now())
+  resolvedAt        DateTime?
+
+  account   ExchangeAccount @relation(fields: [exchangeAccountId], references: [id], onDelete: Cascade)
+  riskState RiskState?      @relation(fields: [riskStateId], references: [id])
+
+  @@index([exchangeAccountId, occurredAt])
+}
+
+model ProfitSweepRecord {
+  id                String            @id @default(uuid())
+  exchangeAccountId String
+  tradeId           String?           @unique
+  periodStart       DateTime
+  periodEnd         DateTime
+  netProfit         Decimal           @db.Decimal(20, 8)
+  sweepPct          Decimal           @default(20) @db.Decimal(10, 4)
+  sweepAmount       Decimal           @db.Decimal(20, 8)
+  status            ProfitSweepStatus @default(PENDING)
+  executedAt        DateTime?
+  reference         String?
+  createdAt         DateTime          @default(now())
+
+  account ExchangeAccount @relation(fields: [exchangeAccountId], references: [id], onDelete: Cascade)
+  trade   Trade?          @relation(fields: [tradeId], references: [id])
+
+  @@index([exchangeAccountId, createdAt])
+}
+
+model EquitySnapshot {
+  id                String   @id @default(uuid())
+  exchangeAccountId String
+  timestamp         DateTime @default(now())
+  balance           Decimal  @db.Decimal(20, 8)
+  equity            Decimal  @db.Decimal(20, 8)
+
+  account ExchangeAccount @relation(fields: [exchangeAccountId], references: [id], onDelete: Cascade)
+
+  @@index([exchangeAccountId, timestamp])
+}
+
+model AgentDecisionLog {
+  id         String    @id @default(uuid())
+  agent      AgentRole
+  verdict    String
+  symbol     String?
+  tradeId    String?
+  newsId     String?
+  input      Json?
+  reasoning  String?
+  output     Json?
+  confidence Float?
+  createdAt  DateTime  @default(now())
+
+  trade Trade?      @relation(fields: [tradeId], references: [id])
+  news  MarketNews? @relation(fields: [newsId], references: [id])
+
+  @@index([agent, createdAt])
+}

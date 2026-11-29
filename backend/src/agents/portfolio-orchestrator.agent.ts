@@ -1,0 +1,111 @@
+import { Injectable } from '@nestjs/common';
+import { AgentRole, Prisma } from '@prisma/client';
+import { BinanceConnector } from '../broker/binance.connector.js';
+import { PrismaService } from '../database/prisma.service.js';
+import { LlmClient } from './llm.client.js';
+import { NewsSentimentAgent } from './news-sentiment.agent.js';
+import { QuantAnalystAgent, normalizeQuantReport, QuantReport } from './quant-analyst.agent.js';
+import { CandleLike } from './technical.js';
+
+const DEFAULT_RISK_PCT = 1.5;
+
+export interface OrchestratorInput {
+  accountId: string;
+  symbol: string;
+  candles: CandleLike[];
+}
+
+export interface OrchestratorDecision extends QuantReport {
+  vetoed: boolean;
+  orderPlaced: boolean;
+  orderError: string | null;
+}
+
+const ORCH_SYSTEM =
+  'You are the portfolio orchestrator. Given the quant report, news veto flag, open position and balance, ' +
+  'decide the final action. Respond with JSON only: ' +
+  '{"action":"LONG"|"SHORT"|"HOLD","entryPrice":number,"stopLoss":number,"takeProfit":number,"confidence":number,"reasoning":string}';
+
+function sizePosition(balance: number, entryPrice: number, stopLoss: number): number {
+  const perUnit = Math.abs(entryPrice - stopLoss);
+  if (!Number.isFinite(perUnit) || perUnit <= 0) return 0;
+  return (balance * (DEFAULT_RISK_PCT / 100)) / perUnit;
+}
+
+@Injectable()
+export class PortfolioOrchestratorAgent {
+  private readonly model = process.env.AI_PRO_MODEL ?? '';
+
+  constructor(
+    private readonly llm: LlmClient,
+    private readonly prisma: PrismaService,
+    private readonly quant: QuantAnalystAgent,
+    private readonly news: NewsSentimentAgent,
+    private readonly broker: BinanceConnector,
+  ) {}
+
+  async decide(input: OrchestratorInput): Promise<OrchestratorDecision> {
+    const quantReport = await this.quant.analyze(input.symbol, input.candles);
+    const newsVeto = await this.news.hasVeto();
+    const position = await this.prisma.position.findFirst({
+      where: { symbol: input.symbol, status: 'OPEN' },
+    });
+    const account = await this.prisma.exchangeAccount.findUnique({ where: { id: input.accountId } });
+    const balance = account?.balance?.toString() ?? '0';
+
+    const raw = await this.llm.completeJson<unknown>(this.model, [
+      { role: 'system', content: ORCH_SYSTEM },
+      {
+        role: 'user',
+        content: JSON.stringify({
+          symbol: input.symbol,
+          quantReport,
+          newsVeto,
+          hasOpenPosition: Boolean(position),
+          balance,
+        }),
+      },
+    ]);
+    const decision = normalizeQuantReport(raw);
+
+    let orderPlaced = false;
+    let orderError: string | null = null;
+    if (!newsVeto && decision.action !== 'HOLD' && !position) {
+      try {
+        await this.broker.placeOrder({
+          accountId: input.accountId,
+          symbol: input.symbol,
+          side: decision.action,
+          type: 'MARKET',
+          quantity: sizePosition(Number(balance), decision.entryPrice, decision.stopLoss),
+          entryPrice: decision.entryPrice,
+          stopLoss: decision.stopLoss,
+          takeProfit: decision.takeProfit,
+        });
+        orderPlaced = true;
+      } catch (error) {
+        orderError = error instanceof Error ? error.message : String(error);
+      }
+    }
+
+    const output = { ...decision, vetoed: newsVeto, orderPlaced, orderError };
+    await this.prisma.agentDecisionLog.create({
+      data: {
+        agent: AgentRole.PORTFOLIO_ORCHESTRATOR,
+        verdict: decision.action,
+        symbol: input.symbol,
+        input: {
+          quantReport,
+          newsVeto,
+          hasOpenPosition: Boolean(position),
+          balance,
+        } as unknown as Prisma.InputJsonValue,
+        reasoning: decision.reasoning,
+        output: output as unknown as Prisma.InputJsonValue,
+        confidence: decision.confidence,
+      },
+    });
+
+    return { ...decision, vetoed: newsVeto, orderPlaced, orderError };
+  }
+}

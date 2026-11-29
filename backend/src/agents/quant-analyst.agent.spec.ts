@@ -1,0 +1,82 @@
+import type { LlmClient } from './llm.client.js';
+import { QuantAnalystAgent, normalizeQuantReport } from './quant-analyst.agent.js';
+import { CandleLike, computeAtr, computeEma, computeRsi } from './technical.js';
+
+describe('normalizeQuantReport', () => {
+  it('defaults an unknown action to HOLD', () => {
+    expect(normalizeQuantReport({ action: 'MOON' }).action).toBe('HOLD');
+    expect(normalizeQuantReport(null).action).toBe('HOLD');
+    expect(normalizeQuantReport(undefined).action).toBe('HOLD');
+  });
+
+  it('clamps confidence to [0, 1]', () => {
+    expect(normalizeQuantReport({ action: 'LONG', confidence: 5 }).confidence).toBe(1);
+    expect(normalizeQuantReport({ action: 'LONG', confidence: -1 }).confidence).toBe(0);
+  });
+
+  it('coerces non-numeric prices to 0', () => {
+    const report = normalizeQuantReport({ action: 'LONG', entryPrice: 'x', stopLoss: null });
+    expect(report.entryPrice).toBe(0);
+    expect(report.stopLoss).toBe(0);
+  });
+});
+
+describe('technical indicators', () => {
+  it('computes a lagging EMA', () => {
+    const ema = computeEma([1, 2, 3, 4, 5], 3);
+    expect(ema).toBeGreaterThan(3);
+    expect(ema).toBeLessThan(5);
+  });
+
+  it('computes RSI = 100 for a strictly rising series', () => {
+    const closes = Array.from({ length: 15 }, (_, i) => i + 1);
+    expect(computeRsi(closes, 14)).toBe(100);
+  });
+
+  it('computes ATR from high/low/close', () => {
+    const candles: CandleLike[] = [
+      { open: 10, high: 12, low: 8, close: 10 },
+      { open: 10, high: 15, low: 9, close: 14 },
+    ];
+    // single true range: max(15-9, |15-10|, |9-10|) = 6
+    expect(computeAtr(candles, 14)).toBe(6);
+  });
+});
+
+describe('QuantAnalystAgent.analyze', () => {
+  it('passes metrics to the LLM and returns a normalized report', async () => {
+    const completeJson = vi.fn().mockResolvedValue({
+      action: 'LONG',
+      entryPrice: 100,
+      stopLoss: 99,
+      takeProfit: 103,
+      confidence: 0.7,
+      reasoning: 'uptrend',
+    });
+    const llm = { completeJson } as unknown as LlmClient;
+    const agent = new QuantAnalystAgent(llm);
+
+    const candles: CandleLike[] = Array.from({ length: 60 }, (_, i) => ({
+      open: 100 + i,
+      high: 101 + i,
+      low: 99 + i,
+      close: 100.5 + i,
+      volume: 1,
+    }));
+
+    const report = await agent.analyze('BTCUSDT', candles);
+
+    expect(report.action).toBe('LONG');
+    expect(report.entryPrice).toBe(100);
+    expect(report.confidence).toBe(0.7);
+    expect(completeJson).toHaveBeenCalledTimes(1);
+
+    const messages = completeJson.mock.calls[0][1];
+    const userPayload = JSON.parse(messages[1].content);
+    expect(userPayload.symbol).toBe('BTCUSDT');
+    expect(userPayload.metrics).toHaveProperty('ema20');
+    expect(userPayload.metrics).toHaveProperty('ema50');
+    expect(userPayload.metrics).toHaveProperty('rsi14');
+    expect(userPayload.metrics).toHaveProperty('atr14');
+  });
+});

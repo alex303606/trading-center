@@ -1,0 +1,119 @@
+import { AgentRole, Prisma } from '@prisma/client';
+import type { BinanceConnector } from '../broker/binance.connector.js';
+import type { PrismaService } from '../database/prisma.service.js';
+import type { LlmClient } from './llm.client.js';
+import type { NewsSentimentAgent } from './news-sentiment.agent.js';
+import type { QuantAnalystAgent } from './quant-analyst.agent.js';
+import { PortfolioOrchestratorAgent } from './portfolio-orchestrator.agent.js';
+
+const CANDLES = [{ open: 100, high: 101, low: 99, close: 100.5, volume: 1 }];
+
+const makeOrchestrator = () => {
+  const prisma = {
+    position: { findFirst: vi.fn() },
+    exchangeAccount: { findUnique: vi.fn() },
+    agentDecisionLog: { create: vi.fn() },
+  };
+  const llm = { completeJson: vi.fn() };
+  const quant = { analyze: vi.fn() };
+  const news = { hasVeto: vi.fn() };
+  const broker = { placeOrder: vi.fn() };
+  const agent = new PortfolioOrchestratorAgent(
+    llm as unknown as LlmClient,
+    prisma as unknown as PrismaService,
+    quant as unknown as QuantAnalystAgent,
+    news as unknown as NewsSentimentAgent,
+    broker as unknown as BinanceConnector,
+  );
+  return { agent, prisma, llm, quant, news, broker };
+};
+
+describe('PortfolioOrchestratorAgent.decide', () => {
+  it('logs every decision to AgentDecisionLog', async () => {
+    const { agent, prisma, llm, quant, news, broker } = makeOrchestrator();
+    quant.analyze.mockResolvedValue({ action: 'HOLD', entryPrice: 0, stopLoss: 0, takeProfit: 0, confidence: 0.2, reasoning: 'wait' });
+    news.hasVeto.mockResolvedValue(false);
+    prisma.position.findFirst.mockResolvedValue(null);
+    prisma.exchangeAccount.findUnique.mockResolvedValue({ balance: new Prisma.Decimal(1000) });
+    llm.completeJson.mockResolvedValue({ action: 'HOLD', entryPrice: 0, stopLoss: 0, takeProfit: 0, confidence: 0.2, reasoning: 'wait' });
+
+    const decision = await agent.decide({ accountId: 'acc1', symbol: 'BTCUSDT', candles: CANDLES });
+
+    expect(decision.action).toBe('HOLD');
+    expect(decision.orderPlaced).toBe(false);
+    expect(broker.placeOrder).not.toHaveBeenCalled();
+
+    expect(prisma.agentDecisionLog.create).toHaveBeenCalledTimes(1);
+    const call = prisma.agentDecisionLog.create.mock.calls[0][0];
+    expect(call.data.agent).toBe(AgentRole.PORTFOLIO_ORCHESTRATOR);
+    expect(call.data.verdict).toBe('HOLD');
+    expect(call.data.symbol).toBe('BTCUSDT');
+  });
+
+  it('blocks new entries when news veto is active', async () => {
+    const { agent, prisma, llm, quant, news, broker } = makeOrchestrator();
+    quant.analyze.mockResolvedValue({ action: 'LONG', entryPrice: 100, stopLoss: 98.5, takeProfit: 103, confidence: 0.8, reasoning: 'breakout' });
+    news.hasVeto.mockResolvedValue(true);
+    prisma.position.findFirst.mockResolvedValue(null);
+    prisma.exchangeAccount.findUnique.mockResolvedValue({ balance: new Prisma.Decimal(1000) });
+    llm.completeJson.mockResolvedValue({ action: 'LONG', entryPrice: 100, stopLoss: 98.5, takeProfit: 103, confidence: 0.8, reasoning: 'breakout' });
+
+    const decision = await agent.decide({ accountId: 'acc1', symbol: 'BTCUSDT', candles: CANDLES });
+
+    expect(decision.vetoed).toBe(true);
+    expect(decision.orderPlaced).toBe(false);
+    expect(broker.placeOrder).not.toHaveBeenCalled();
+  });
+
+  it('places a risk-sized order via BinanceConnector on a LONG decision', async () => {
+    const { agent, prisma, llm, quant, news, broker } = makeOrchestrator();
+    quant.analyze.mockResolvedValue({ action: 'LONG', entryPrice: 100, stopLoss: 98.5, takeProfit: 103, confidence: 0.8, reasoning: 'breakout' });
+    news.hasVeto.mockResolvedValue(false);
+    prisma.position.findFirst.mockResolvedValue(null);
+    prisma.exchangeAccount.findUnique.mockResolvedValue({ balance: new Prisma.Decimal(1000) });
+    llm.completeJson.mockResolvedValue({ action: 'LONG', entryPrice: 100, stopLoss: 98.5, takeProfit: 103, confidence: 0.8, reasoning: 'breakout' });
+    broker.placeOrder.mockResolvedValue({ orderId: '1', symbol: 'BTCUSDT', status: 'FILLED' });
+
+    const decision = await agent.decide({ accountId: 'acc1', symbol: 'BTCUSDT', candles: CANDLES });
+
+    expect(decision.orderPlaced).toBe(true);
+    expect(broker.placeOrder).toHaveBeenCalledTimes(1);
+
+    const order = broker.placeOrder.mock.calls[0][0];
+    expect(order.symbol).toBe('BTCUSDT');
+    expect(order.side).toBe('LONG');
+    expect(order.type).toBe('MARKET');
+    expect(order.stopLoss).toBe(98.5);
+    expect(order.quantity).toBeCloseTo(10);
+  });
+
+  it('does not open a second position when one is already open', async () => {
+    const { agent, prisma, llm, quant, news, broker } = makeOrchestrator();
+    quant.analyze.mockResolvedValue({ action: 'LONG', entryPrice: 100, stopLoss: 98.5, takeProfit: 103, confidence: 0.8, reasoning: 'breakout' });
+    news.hasVeto.mockResolvedValue(false);
+    prisma.position.findFirst.mockResolvedValue({ id: 'p1' });
+    prisma.exchangeAccount.findUnique.mockResolvedValue({ balance: new Prisma.Decimal(1000) });
+    llm.completeJson.mockResolvedValue({ action: 'LONG', entryPrice: 100, stopLoss: 98.5, takeProfit: 103, confidence: 0.8, reasoning: 'breakout' });
+
+    const decision = await agent.decide({ accountId: 'acc1', symbol: 'BTCUSDT', candles: CANDLES });
+
+    expect(decision.orderPlaced).toBe(false);
+    expect(broker.placeOrder).not.toHaveBeenCalled();
+  });
+
+  it('captures a RiskGuard rejection without throwing', async () => {
+    const { agent, prisma, llm, quant, news, broker } = makeOrchestrator();
+    quant.analyze.mockResolvedValue({ action: 'LONG', entryPrice: 100, stopLoss: 99.9, takeProfit: 101, confidence: 0.8, reasoning: 'breakout' });
+    news.hasVeto.mockResolvedValue(false);
+    prisma.position.findFirst.mockResolvedValue(null);
+    prisma.exchangeAccount.findUnique.mockResolvedValue({ balance: new Prisma.Decimal(1000) });
+    llm.completeJson.mockResolvedValue({ action: 'LONG', entryPrice: 100, stopLoss: 99.9, takeProfit: 101, confidence: 0.8, reasoning: 'breakout' });
+    broker.placeOrder.mockRejectedValue(new Error('order rejected by risk guard: risk 0.1% is outside the 1-2% corridor'));
+
+    const decision = await agent.decide({ accountId: 'acc1', symbol: 'BTCUSDT', candles: CANDLES });
+
+    expect(decision.orderPlaced).toBe(false);
+    expect(decision.orderError).toContain('order rejected by risk guard');
+    expect(prisma.agentDecisionLog.create).toHaveBeenCalled();
+  });
+});
