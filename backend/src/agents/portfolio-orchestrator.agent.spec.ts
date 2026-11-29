@@ -4,6 +4,7 @@ import type { PrismaService } from '../database/prisma.service.js';
 import type { LlmClient } from './llm.client.js';
 import type { NewsSentimentAgent } from './news-sentiment.agent.js';
 import type { QuantAnalystAgent } from './quant-analyst.agent.js';
+import type { TelegramNotificationService } from '../notifications/telegram-notification.service.js';
 import { enforceSpotOnly, PortfolioOrchestratorAgent } from './portfolio-orchestrator.agent.js';
 
 const CANDLES = [{ open: 100, high: 101, low: 99, close: 100.5, volume: 1 }];
@@ -19,14 +20,16 @@ const makeOrchestrator = () => {
   const quant = { analyze: vi.fn() };
   const news = { hasVeto: vi.fn() };
   const broker = { placeOrder: vi.fn() };
+  const telegram = { send: vi.fn() };
   const agent = new PortfolioOrchestratorAgent(
     llm as unknown as LlmClient,
     prisma as unknown as PrismaService,
     quant as unknown as QuantAnalystAgent,
     news as unknown as NewsSentimentAgent,
     broker as unknown as BinanceConnector,
+    telegram as unknown as TelegramNotificationService,
   );
-  return { agent, prisma, llm, quant, news, broker };
+  return { agent, prisma, llm, quant, news, broker, telegram };
 };
 
 describe('enforceSpotOnly', () => {
@@ -129,7 +132,7 @@ describe('PortfolioOrchestratorAgent.decide', () => {
   });
 
   it('places a risk-sized order via BinanceConnector on a LONG decision', async () => {
-    const { agent, prisma, llm, quant, news, broker } = makeOrchestrator();
+    const { agent, prisma, llm, quant, news, broker, telegram } = makeOrchestrator();
     quant.analyze.mockResolvedValue({ action: 'LONG', entryPrice: 100, stopLoss: 98.5, takeProfit: 103, confidence: 0.8, reasoning: 'breakout' });
     news.hasVeto.mockResolvedValue(false);
     prisma.position.findFirst.mockResolvedValue(null);
@@ -155,6 +158,7 @@ describe('PortfolioOrchestratorAgent.decide', () => {
     expect(position.side).toBe('BUY');
     expect(position.status).toBe('OPEN');
     expect(position.stopLoss).toBe(98.5);
+    expect(telegram.send).toHaveBeenCalledWith(expect.stringContaining('Открыта позиция LONG'));
   });
 
   it('does not open a second position when one is already open', async () => {

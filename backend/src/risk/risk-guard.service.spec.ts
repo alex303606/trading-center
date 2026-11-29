@@ -1,5 +1,6 @@
 import { Prisma, RiskIncidentType } from '@prisma/client';
 import type { PrismaService } from '../database/prisma.service.js';
+import type { TelegramNotificationService } from '../notifications/telegram-notification.service.js';
 import {
   breakevenStop,
   isTimeStop,
@@ -16,7 +17,12 @@ function makeService() {
     riskIncident: { create: vi.fn(), findFirst: vi.fn().mockResolvedValue(null) },
     trade: { findMany: vi.fn().mockResolvedValue([]) },
   };
-  return { service: new RiskGuardService(prisma as unknown as PrismaService), prisma };
+  const telegram = { send: vi.fn() };
+  return {
+    service: new RiskGuardService(prisma as unknown as PrismaService, telegram as unknown as TelegramNotificationService),
+    prisma,
+    telegram,
+  };
 }
 
 const intent = (overrides: Partial<TradeIntent> = {}): TradeIntent => ({
@@ -265,7 +271,7 @@ describe('RiskGuardService.evaluateDrawdown (kill switch at >= 15%)', () => {
 
 describe('RiskGuardService daily loss limit', () => {
   it('blocks entries when the 24h loss reaches 3.5% of the day-start balance', async () => {
-    const { service, prisma } = makeService();
+    const { service, prisma, telegram } = makeService();
     prisma.exchangeAccount.findUnique.mockResolvedValue({ id: 'acc1', balance: dec(1000) });
     prisma.riskState.findUnique.mockResolvedValue(null);
     prisma.trade.findMany.mockResolvedValue([
@@ -280,6 +286,7 @@ describe('RiskGuardService daily loss limit', () => {
     expect(prisma.riskIncident.create.mock.calls[0][0].data.type).toBe(
       RiskIncidentType.DAILY_LOSS_LIMIT,
     );
+    expect(telegram.send).toHaveBeenCalledWith(expect.stringContaining('Дневной лимит'));
   });
 
   it('blocks entries after 3 consecutive stop-outs', async () => {
@@ -403,7 +410,7 @@ describe('RiskGuardService.preTradeCheck', () => {
 
 describe('RiskGuardService.refreshRiskState', () => {
   it('activates the Kill-Switch and logs an incident at 15% drawdown', async () => {
-    const { service, prisma } = makeService();
+    const { service, prisma, telegram } = makeService();
     prisma.riskState.findUnique.mockResolvedValue({
       id: 'rs1',
       exchangeAccountId: 'acc1',
@@ -422,6 +429,7 @@ describe('RiskGuardService.refreshRiskState', () => {
     expect(prisma.riskIncident.create.mock.calls[0][0].data.type).toBe(
       RiskIncidentType.KILL_SWITCH,
     );
+    expect(telegram.send).toHaveBeenCalledWith(expect.stringContaining('Kill-Switch активирован'));
   });
 
   it('stays silent at 14.9% drawdown', async () => {

@@ -125,6 +125,7 @@ export default function App() {
   const [lessons, setLessons] = useState<Lesson[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [isTriggering, setIsTriggering] = useState(false);
   const [runningBacktest, setRunningBacktest] = useState(false);
   const [form, setForm] = useState({
     symbol: 'BTCUSDT',
@@ -169,12 +170,12 @@ export default function App() {
   }, []);
 
   const onRunCycle = async () => {
-    setBusy(true);
+    setIsTriggering(true);
     try {
       await triggerCycle();
       await load();
     } finally {
-      setBusy(false);
+      setIsTriggering(false);
     }
   };
 
@@ -273,8 +274,11 @@ export default function App() {
           <span className="muted">{(summary?.watchedSymbols ?? []).join(', ') || '—'}</span>
         </div>
         <div className="actions">
-          <button onClick={onRunCycle} disabled={busy}>
-            Запустить цикл
+          <button
+            onClick={onRunCycle}
+            disabled={isTriggering || summary?.worker?.isRunning}
+          >
+            {isTriggering ? 'Цикл выполняется...' : 'Запустить цикл'}
           </button>
           <button onClick={onResetKillSwitch} disabled={busy}>
             Сбросить Kill-Switch

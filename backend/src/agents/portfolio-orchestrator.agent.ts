@@ -1,7 +1,8 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import { AgentRole, Prisma } from '@prisma/client';
 import { BinanceConnector } from '../broker/binance.connector.js';
 import { PrismaService } from '../database/prisma.service.js';
+import { TelegramNotificationService } from '../notifications/telegram-notification.service.js';
 import { LlmClient } from './llm.client.js';
 import { NewsSentimentAgent } from './news-sentiment.agent.js';
 import { QuantAnalystAgent, normalizeQuantReport, QuantReport } from './quant-analyst.agent.js';
@@ -57,6 +58,7 @@ export class PortfolioOrchestratorAgent {
     private readonly quant: QuantAnalystAgent,
     private readonly news: NewsSentimentAgent,
     private readonly broker: BinanceConnector,
+    @Optional() private readonly telegram?: TelegramNotificationService,
   ) {}
 
   async decide(input: OrchestratorInput): Promise<OrchestratorDecision> {
@@ -118,6 +120,19 @@ export class PortfolioOrchestratorAgent {
             status: 'OPEN',
           },
         });
+        const risk = Math.abs(decision.entryPrice - decision.stopLoss);
+        const reward = Math.abs(decision.takeProfit - decision.entryPrice) - decision.entryPrice * 0.002;
+        const rr = risk > 0 ? (reward / risk).toFixed(2) : '—';
+        void this.telegram?.send(
+          `🟢 <b>Открыта позиция LONG</b>\n` +
+            `Пара: <b>${input.symbol}</b>\n` +
+            `Сумма входа: <b>${(quantity * decision.entryPrice).toFixed(2)}</b> USDT\n` +
+            `Цена входа: <code>${decision.entryPrice}</code>\n` +
+            `Стоп-лосс: <code>${decision.stopLoss}</code>\n` +
+            `Тейк-профит: <code>${decision.takeProfit}</code>\n` +
+            `R:R: <b>${rr}</b>\n` +
+            `Обоснование: ${decision.reasoning || '—'}`,
+        );
       } catch (error) {
         orderError = error instanceof Error ? error.message : String(error);
       }

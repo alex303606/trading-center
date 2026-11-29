@@ -1,5 +1,6 @@
 import { Prisma } from '@prisma/client';
 import type { PrismaService } from '../database/prisma.service.js';
+import type { TelegramNotificationService } from '../notifications/telegram-notification.service.js';
 import type { LlmClient } from './llm.client.js';
 import { normalizeLesson, PostTradeReflectorAgent } from './post-trade-reflector.agent.js';
 
@@ -12,8 +13,13 @@ const makeAgent = () => {
     agentDecisionLog: { findMany: vi.fn() },
   };
   const llm = { completeJson: vi.fn() };
-  const agent = new PostTradeReflectorAgent(llm as unknown as LlmClient, prisma as unknown as PrismaService);
-  return { agent, prisma, llm };
+  const telegram = { send: vi.fn() };
+  const agent = new PostTradeReflectorAgent(
+    llm as unknown as LlmClient,
+    prisma as unknown as PrismaService,
+    telegram as unknown as TelegramNotificationService,
+  );
+  return { agent, prisma, llm, telegram };
 };
 
 describe('normalizeLesson', () => {
@@ -48,7 +54,7 @@ describe('PostTradeReflectorAgent.reflectOnClosedTrades', () => {
   };
 
   it('generates and saves a lesson for a losing trade', async () => {
-    const { agent, prisma, llm } = makeAgent();
+    const { agent, prisma, llm, telegram } = makeAgent();
     prisma.trade.findMany.mockResolvedValue([tradeFixture]);
     prisma.agentLesson.findFirst.mockResolvedValue(null);
     prisma.agentDecisionLog.findMany.mockResolvedValue([{ verdict: 'LONG', confidence: 0.8, reasoning: 'пробой' }]);
@@ -62,6 +68,7 @@ describe('PostTradeReflectorAgent.reflectOnClosedTrades', () => {
     expect(data.severity).toBe('WARNING');
     expect(data.symbol).toBe('BTCUSDT');
     expect(data.sourceTradeId).toBe('t1');
+    expect(telegram.send).toHaveBeenCalledWith(expect.stringContaining('Новый урок ИИ'));
   });
 
   it('skips trades that were already reviewed', async () => {

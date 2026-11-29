@@ -1,5 +1,6 @@
 import { Criticality } from '@prisma/client';
 import type { PrismaService } from '../database/prisma.service.js';
+import type { TelegramNotificationService } from '../notifications/telegram-notification.service.js';
 import type { LlmClient } from './llm.client.js';
 import { NewsSentimentAgent, normalizeSentiment } from './news-sentiment.agent.js';
 
@@ -8,10 +9,16 @@ const makeAgent = () => {
     marketNews: { findMany: vi.fn(), update: vi.fn(), count: vi.fn() },
   };
   const llm = { completeJson: vi.fn() };
+  const telegram = { send: vi.fn() };
   return {
-    agent: new NewsSentimentAgent(llm as unknown as LlmClient, prisma as unknown as PrismaService),
+    agent: new NewsSentimentAgent(
+      llm as unknown as LlmClient,
+      prisma as unknown as PrismaService,
+      telegram as unknown as TelegramNotificationService,
+    ),
     prisma,
     llm,
+    telegram,
   };
 };
 
@@ -30,7 +37,7 @@ describe('normalizeSentiment', () => {
 
 describe('NewsSentimentAgent.analyzePending', () => {
   it('updates sentiment and sets veto on CRITICAL negative news', async () => {
-    const { agent, prisma, llm } = makeAgent();
+    const { agent, prisma, llm, telegram } = makeAgent();
     prisma.marketNews.findMany.mockResolvedValue([
       { id: 'n1', headline: 'Major exchange hacked', source: 'CoinDesk', criticality: Criticality.CRITICAL },
       { id: 'n2', headline: 'Bitcoin ETF approved', source: 'CoinTelegraph', criticality: Criticality.LOW },
@@ -45,6 +52,7 @@ describe('NewsSentimentAgent.analyzePending', () => {
     expect(prisma.marketNews.update).toHaveBeenCalledTimes(2);
     expect(prisma.marketNews.update.mock.calls[0][0].data).toEqual({ sentiment: -0.9, veto: true });
     expect(prisma.marketNews.update.mock.calls[1][0].data).toEqual({ sentiment: 0.6, veto: false });
+    expect(telegram.send).toHaveBeenCalledWith(expect.stringContaining('Новостной VETO'));
   });
 
   it('does not veto CRITICAL news when sentiment is not negative', async () => {

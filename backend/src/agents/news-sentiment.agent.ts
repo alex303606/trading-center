@@ -1,6 +1,7 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import { Criticality } from '@prisma/client';
 import { PrismaService } from '../database/prisma.service.js';
+import { TelegramNotificationService } from '../notifications/telegram-notification.service.js';
 import { LlmClient } from './llm.client.js';
 
 export interface NewsSentimentResult {
@@ -29,6 +30,7 @@ export class NewsSentimentAgent {
   constructor(
     private readonly llm: LlmClient,
     private readonly prisma: PrismaService,
+    @Optional() private readonly telegram?: TelegramNotificationService,
   ) {}
 
   async analyzePending(limit = 20): Promise<number> {
@@ -57,6 +59,14 @@ export class NewsSentimentAgent {
         where: { id: news.id },
         data: { sentiment, veto },
       });
+      if (veto) {
+        void this.telegram?.send(
+          `⚠️ <b>Новостной VETO</b>\n` +
+            `${news.headline}\n` +
+            `Источник: ${news.source}, сентимент: <b>${sentiment.toFixed(2)}</b>.\n` +
+            `Торговля заблокирована.`,
+        );
+      }
       processed += 1;
     }
     return processed;

@@ -1,6 +1,7 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import { Criticality, Prisma, RiskIncidentType } from '@prisma/client';
 import { PrismaService } from '../database/prisma.service.js';
+import { TelegramNotificationService } from '../notifications/telegram-notification.service.js';
 
 export type TradeSide = 'LONG' | 'SHORT';
 export type Decimalish = Prisma.Decimal | number | string;
@@ -147,7 +148,10 @@ function startOfUtcDay(now: Date): Date {
 
 @Injectable()
 export class RiskGuardService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly telegram?: TelegramNotificationService,
+  ) {}
 
   validateStopLoss(
     side: TradeSide,
@@ -323,6 +327,11 @@ export class RiskGuardService {
           },
         },
       });
+      void this.telegram?.send(
+        `🚨 <b>Дневной лимит убытков</b>\n` +
+          `Убыток: <b>${stats.dailyLossPct.toFixed(2)}%</b>${stats.consecutiveLosses >= MAX_CONSECUTIVE_LOSSES ? ` / ${stats.consecutiveLosses} стоп-аута подряд` : ''}.\n` +
+          `Новые входы заблокированы до следующих суток (UTC).`,
+      );
       return { blocked: true, blockedUntil: until, dailyLossPct: stats.dailyLossPct, consecutiveLosses: stats.consecutiveLosses };
     }
     return { blocked: false, blockedUntil: null, dailyLossPct: stats.dailyLossPct, consecutiveLosses: stats.consecutiveLosses };
@@ -420,6 +429,11 @@ export class RiskGuardService {
           },
         },
       });
+      void this.telegram?.send(
+        `🛑 <b>Kill-Switch активирован</b>\n` +
+          `Просадка: <b>${drawdownPct.toFixed(2)}%</b> от пика ${peakBalance.toFixed(2)} USDT.\n` +
+          `Торговля остановлена до ручного сброса.`,
+      );
     }
   }
 }

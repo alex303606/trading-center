@@ -6,6 +6,7 @@ import type { BinanceConnector } from '../broker/binance.connector.js';
 import type { PrismaService } from '../database/prisma.service.js';
 import type { MarketNewsService } from '../news/market-news.service.js';
 import type { RiskGuardService } from '../risk/risk-guard.service.js';
+import type { TelegramNotificationService } from '../notifications/telegram-notification.service.js';
 import type { MarketScreenerService } from './market-screener.service.js';
 import { TradingCycleWorker } from './trading-cycle.worker.js';
 
@@ -14,7 +15,7 @@ const usdtBalance = [{ asset: 'USDT', free: '1000', locked: '0' }];
 
 const makeWorker = () => {
   const prisma = {
-    exchangeAccount: { findFirst: vi.fn(), update: vi.fn() },
+    exchangeAccount: { findFirst: vi.fn(), findUnique: vi.fn(), update: vi.fn() },
     riskState: { findUnique: vi.fn() },
     equitySnapshot: { create: vi.fn() },
     position: { findMany: vi.fn(), update: vi.fn() },
@@ -40,9 +41,11 @@ const makeWorker = () => {
   };
   const screener = { pickSymbols: vi.fn().mockResolvedValue(['BTCUSDT', 'ETHUSDT']) };
   const reflector = { reflectOnClosedTrades: vi.fn().mockResolvedValue(0) };
+  const telegram = { send: vi.fn() };
 
   prisma.position.findMany.mockResolvedValue([]);
   prisma.exchangeAccount.update.mockResolvedValue(account);
+  prisma.exchangeAccount.findUnique.mockResolvedValue({ balance: new Prisma.Decimal(1000) });
   prisma.equitySnapshot.create.mockResolvedValue({});
   broker.getBalance.mockResolvedValue(usdtBalance);
   broker.getCandles.mockResolvedValue([{ open: 100, high: 101, low: 99, close: 100.5, volume: 1 }]);
@@ -58,8 +61,9 @@ const makeWorker = () => {
     riskGuard as unknown as RiskGuardService,
     screener as unknown as MarketScreenerService,
     reflector as unknown as PostTradeReflectorAgent,
+    telegram as unknown as TelegramNotificationService,
   );
-  return { worker, prisma, broker, newsService, newsAgent, orchestrator, riskGuard, screener, reflector };
+  return { worker, prisma, broker, newsService, newsAgent, orchestrator, riskGuard, screener, reflector, telegram };
 };
 
 describe('TradingCycleWorker.runCycle', () => {
@@ -192,7 +196,7 @@ describe('TradingCycleWorker.runCycle', () => {
   });
 
   it('records the exact netProfit from exchange trades on reconciliation', async () => {
-    const { worker, prisma, broker } = makeWorker();
+    const { worker, prisma, broker, telegram } = makeWorker();
     prisma.exchangeAccount.findFirst.mockResolvedValue(account);
     prisma.riskState.findUnique.mockResolvedValue(null);
     const position = {
@@ -219,6 +223,7 @@ describe('TradingCycleWorker.runCycle', () => {
     expect(tradeData.fee).toBe(0.11);
     expect(tradeData.netProfit).toBeCloseTo(9.89, 3);
     expect(tradeData.pnlPct).toBeCloseTo(9.89, 3);
+    expect(telegram.send).toHaveBeenCalledWith(expect.stringContaining('Сделка закрыта'));
   });
 
   it('falls back to the last candle price when the exchange history is empty', async () => {
@@ -246,5 +251,34 @@ describe('TradingCycleWorker.runCycle', () => {
     expect(tradeData.exitPrice).toBe(105);
     expect(tradeData.fee).toBe(0);
     expect(tradeData.netProfit).toBeCloseTo(5, 3);
+  });
+
+  it('moves the stop to breakeven and notifies at +1.5R', async () => {
+    const { worker, prisma, broker, telegram } = makeWorker();
+    prisma.exchangeAccount.findFirst.mockResolvedValue(account);
+    prisma.riskState.findUnique.mockResolvedValue(null);
+    const position = {
+      id: 'p1',
+      symbol: 'BTCUSDT',
+      side: 'BUY',
+      quantity: new Prisma.Decimal(1),
+      entryPrice: new Prisma.Decimal(100),
+      stopLoss: new Prisma.Decimal(99),
+      takeProfit: new Prisma.Decimal(110),
+      openedAt: new Date(),
+    };
+    prisma.position.findMany.mockResolvedValue([position]);
+    broker.getBalance.mockResolvedValue([
+      { asset: 'USDT', free: '1000', locked: '0' },
+      { asset: 'BTC', free: '1', locked: '0' },
+    ]);
+    broker.getCandles.mockResolvedValue([{ open: 102, high: 102.5, low: 101.5, close: 102, volume: 1 }]);
+
+    await worker.runCycle('BTCUSDT');
+
+    expect(prisma.position.update).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 'p1' } }),
+    );
+    expect(telegram.send).toHaveBeenCalledWith(expect.stringContaining('безубытк'));
   });
 });

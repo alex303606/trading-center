@@ -2,6 +2,7 @@ import { NotFoundException } from '@nestjs/common';
 import { Criticality, Prisma, RiskIncidentType } from '@prisma/client';
 import type { BacktestingEngine } from '../backtest/backtesting.engine.js';
 import type { PrismaService } from '../database/prisma.service.js';
+import type { TelegramNotificationService } from '../notifications/telegram-notification.service.js';
 import type { MarketScreenerService } from '../trading/market-screener.service.js';
 import type { TradingCycleWorker } from '../trading/trading-cycle.worker.js';
 import { DashboardController } from './dashboard.controller.js';
@@ -25,13 +26,15 @@ const makeController = () => {
   const worker = { getStatus: vi.fn(), runCycle: vi.fn() };
   const screener = { pickSymbols: vi.fn().mockResolvedValue(['BTCUSDT', 'ETHUSDT']) };
   const backtestEngine = { run: vi.fn() };
+  const telegram = { send: vi.fn() };
   const controller = new DashboardController(
     prisma as unknown as PrismaService,
     worker as unknown as TradingCycleWorker,
     screener as unknown as MarketScreenerService,
     backtestEngine as unknown as BacktestingEngine,
+    telegram as unknown as TelegramNotificationService,
   );
-  return { controller, prisma, worker, screener, backtestEngine };
+  return { controller, prisma, worker, screener, backtestEngine, telegram };
 };
 
 describe('DashboardController.summary', () => {
@@ -201,5 +204,18 @@ describe('DashboardController.lessons and backtests/run', () => {
     await controller.runBacktest(body);
 
     expect(backtestEngine.run).toHaveBeenCalledWith(body);
+  });
+});
+
+describe('DashboardController.telegram test', () => {
+  it('sends a Telegram test message', async () => {
+    const { controller, telegram } = makeController();
+
+    const result = await controller.testTelegram();
+
+    expect(result).toEqual({ ok: true });
+    expect(telegram.send).toHaveBeenCalledWith(
+      '✅ Связь с Центром управления трейдингом установлена',
+    );
   });
 });

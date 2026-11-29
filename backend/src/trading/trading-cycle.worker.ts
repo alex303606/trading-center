@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { Prisma } from '@prisma/client';
 import { NewsSentimentAgent } from '../agents/news-sentiment.agent.js';
@@ -7,6 +7,7 @@ import { PostTradeReflectorAgent } from '../agents/post-trade-reflector.agent.js
 import { BinanceConnector } from '../broker/binance.connector.js';
 import { PrismaService } from '../database/prisma.service.js';
 import { MarketNewsService } from '../news/market-news.service.js';
+import { TelegramNotificationService } from '../notifications/telegram-notification.service.js';
 import { breakevenStop, isTimeStop, RiskGuardService, TradeSide } from '../risk/risk-guard.service.js';
 import { MarketScreenerService } from './market-screener.service.js';
 
@@ -55,6 +56,7 @@ export class TradingCycleWorker {
     private readonly riskGuard: RiskGuardService,
     private readonly screener: MarketScreenerService,
     private readonly reflector: PostTradeReflectorAgent,
+    @Optional() private readonly telegram?: TelegramNotificationService,
   ) {}
 
   @Cron('*/5 * * * *')
@@ -220,6 +222,11 @@ export class TradingCycleWorker {
       const newStop = breakevenStop(side, position.entryPrice, position.stopLoss, current);
       if (newStop) {
         await this.prisma.position.update({ where: { id: position.id }, data: { stopLoss: newStop } });
+        void this.telegram?.send(
+          `🛡 <b>Стоп-лосс в безубытке</b>\n` +
+            `Пара: <b>${position.symbol}</b>\n` +
+            `Стоп-лосс перенесён на <code>${newStop.toFixed(2)}</code> (покрытие комиссии).`,
+        );
       }
     }
   }
@@ -258,6 +265,15 @@ export class TradingCycleWorker {
         closedAt,
       },
     });
+
+    const account = await this.prisma.exchangeAccount.findUnique({ where: { id: accountId } });
+    const balance = account?.balance?.toString() ?? '—';
+    void this.telegram?.send(
+      `${pnl >= 0 ? '🟢' : '🔴'} <b>Сделка закрыта</b>\n` +
+        `Пара: <b>${position.symbol}</b>\n` +
+        `Результат: <b>${pnl >= 0 ? '+' : ''}${pnl.toFixed(2)}</b> USDT (${pnlPct.toFixed(2)}%)\n` +
+        `Баланс: <code>${balance}</code> USDT`,
+    );
   }
 
   private async saveEquitySnapshot(accountId: string): Promise<void> {

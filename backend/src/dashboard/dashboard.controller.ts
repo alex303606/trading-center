@@ -1,8 +1,9 @@
-import { Body, Controller, Get, NotFoundException, Post, Query } from '@nestjs/common';
+import { Body, Controller, Get, NotFoundException, Optional, Post, Query } from '@nestjs/common';
 import { Criticality, RiskIncidentType } from '@prisma/client';
 import { BacktestingEngine } from '../backtest/backtesting.engine.js';
 import type { BacktestParams } from '../backtest/backtesting.engine.js';
 import { PrismaService } from '../database/prisma.service.js';
+import { TelegramNotificationService } from '../notifications/telegram-notification.service.js';
 import { computeDailyLoss } from '../risk/risk-guard.service.js';
 import { MarketScreenerService } from '../trading/market-screener.service.js';
 import { MAX_OPEN_POSITIONS, TradingCycleWorker } from '../trading/trading-cycle.worker.js';
@@ -14,6 +15,7 @@ export class DashboardController {
     private readonly worker: TradingCycleWorker,
     private readonly screener: MarketScreenerService,
     private readonly backtestEngine: BacktestingEngine,
+    @Optional() private readonly telegram?: TelegramNotificationService,
   ) {}
 
   @Get('summary')
@@ -121,6 +123,12 @@ export class DashboardController {
   @Post('backtests/run')
   async runBacktest(@Body() body: BacktestParams) {
     return this.backtestEngine.run(body);
+  }
+
+  @Post('telegram/test')
+  async testTelegram() {
+    await this.telegram?.send('✅ Связь с Центром управления трейдингом установлена');
+    return { ok: true };
   }
 
   @Post('cycle/trigger')

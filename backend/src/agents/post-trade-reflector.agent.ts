@@ -1,6 +1,7 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { PrismaService } from '../database/prisma.service.js';
+import { TelegramNotificationService } from '../notifications/telegram-notification.service.js';
 import { LlmClient } from './llm.client.js';
 
 export interface LessonResult {
@@ -29,6 +30,7 @@ export class PostTradeReflectorAgent {
   constructor(
     private readonly llm: LlmClient,
     private readonly prisma: PrismaService,
+    @Optional() private readonly telegram?: TelegramNotificationService,
   ) {}
 
   @Cron('0 0 * * *')
@@ -89,6 +91,11 @@ export class PostTradeReflectorAgent {
           sourceTradeId: trade.id,
         },
       });
+      void this.telegram?.send(
+        `📚 <b>Новый урок ИИ</b>\n` +
+          `[${severity}] ${lesson}\n` +
+          `Монета: ${appliesToSymbol ? trade.symbol : 'общий рынок'}`,
+      );
       created += 1;
     }
     return created;

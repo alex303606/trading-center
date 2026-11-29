@@ -9,6 +9,7 @@ import { BrokerModule } from './broker/broker.module.js';
 import { DashboardModule } from './dashboard/dashboard.module.js';
 import { DatabaseModule } from './database/database.module.js';
 import { NewsModule } from './news/news.module.js';
+import { NotificationsModule } from './notifications/notifications.module.js';
 import { RiskModule } from './risk/risk.module.js';
 import { TradingModule } from './trading/trading.module.js';
 
@@ -26,6 +27,7 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
     }),
     ScheduleModule.forRoot(),
     DatabaseModule,
+    NotificationsModule,
     RiskModule,
     BrokerModule,
     NewsModule,
