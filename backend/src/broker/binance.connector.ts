@@ -213,4 +213,41 @@ export class BinanceConnector implements IBrokerConnector {
 
     return this.client.newOco(input.symbol, side, quantity as never, aboveType, belowType, options as never);
   }
+
+  // Cancel every protective order on the symbol so the base asset is no longer locked.
+  async cancelOpenOrders(symbol: string): Promise<number> {
+    const cancelled = await this.client.cancelAllOpenOrdersOnASymbol(symbol);
+    return Array.isArray(cancelled) ? cancelled.length : 0;
+  }
+
+  // Market exit that bypasses the risk gate: closing an existing position is not a new entry.
+  async placeMarketOrder(
+    symbol: string,
+    side: 'BUY' | 'SELL',
+    quantity: Decimalish,
+  ): Promise<{ orderId: string; price: number; quantity: number }> {
+    const filters = await this.getSymbolFilters(symbol);
+    const rounded = roundToStep(quantity, filters.stepSize);
+    const order = await this.client.newOrder(
+      symbol,
+      side === 'BUY' ? Side.BUY : Side.SELL,
+      OrderType.MARKET,
+      { quantity: rounded } as never,
+    );
+
+    const fills = order.fills ?? [];
+    const filledQty = fills.reduce((sum, f) => sum + Number(f.qty), 0);
+    const filledQuote = fills.reduce((sum, f) => sum + Number(f.price) * Number(f.qty), 0);
+    let price = filledQty > 0 ? filledQuote / filledQty : 0;
+    if (!price) {
+      const executed = Number(order.executedQty ?? 0);
+      const quote = Number(order.cummulativeQuoteQty ?? 0);
+      price = executed > 0 && quote > 0 ? quote / executed : 0;
+    }
+    if (!price) {
+      price = (await this.getTicker24h(symbol)).lastPrice;
+    }
+
+    return { orderId: String(order.orderId), price, quantity: Number(rounded) };
+  }
 }

@@ -1,7 +1,9 @@
-import { Injectable, Optional } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException, Optional } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import type { Position } from '@prisma/client';
 import { BinanceConnector } from '../broker/binance.connector.js';
 import { PrismaService } from '../database/prisma.service.js';
+import { TelegramNotificationService } from '../notifications/telegram-notification.service.js';
 import { baseAsset } from '../trading/trading-cycle.worker.js';
 
 export interface Holding {
@@ -57,6 +59,7 @@ export class DashboardService {
   constructor(
     private readonly prisma: PrismaService,
     @Optional() private readonly broker?: BinanceConnector,
+    @Optional() private readonly telegram?: TelegramNotificationService,
   ) {}
 
   async getBalanceBreakdown(): Promise<BalanceBreakdown> {
@@ -156,4 +159,75 @@ export class DashboardService {
     });
   }
 
+  async closePositionManually(
+    positionId: string,
+  ): Promise<{ status: 'closed'; positionId: string; exitPrice: number; realizedPnl: number }> {
+    const position = await this.prisma.position.findFirst({
+      where: { id: positionId, status: 'OPEN' },
+    });
+    if (!position) {
+      throw new NotFoundException('Открытая позиция не найдена');
+    }
+    const broker = this.broker;
+    if (!broker) {
+      throw new BadRequestException('Биржа недоступна');
+    }
+
+    // Release locked coins: cancel a protective OCO/stop (already filled or gone — fine).
+    try {
+      await broker.cancelOpenOrders(position.symbol);
+    } catch {
+      // order already executed / not found on the exchange — safe to continue
+    }
+
+    const order = await broker.placeMarketOrder(position.symbol, 'SELL', position.quantity);
+    const exitPrice = order.price;
+    const entry = Number(position.entryPrice);
+    const quantity = order.quantity;
+    const fee = entry * quantity * 0.001 + exitPrice * quantity * 0.001;
+    const realizedPnl = (exitPrice - entry) * quantity - fee;
+    const pnlPct = entry > 0 && quantity > 0 ? (realizedPnl / (entry * quantity)) * 100 : 0;
+    const closedAt = new Date();
+
+    await this.prisma.position.update({
+      where: { id: position.id },
+      data: { status: 'CLOSED', closedAt },
+    });
+    await this.prisma.trade.create({
+      data: {
+        exchangeAccountId: position.exchangeAccountId,
+        symbol: position.symbol,
+        side: position.side,
+        quantity: position.quantity,
+        entryPrice: position.entryPrice,
+        exitPrice,
+        stopLoss: position.stopLoss,
+        takeProfit: position.takeProfit,
+        fee,
+        netProfit: realizedPnl,
+        pnlPct,
+        openedAt: position.openedAt,
+        closedAt,
+      },
+    });
+
+    const account = await this.prisma.exchangeAccount.findUnique({
+      where: { id: position.exchangeAccountId },
+    });
+    if (account) {
+      await this.prisma.exchangeAccount.update({
+        where: { id: account.id },
+        data: { balance: new Prisma.Decimal(account.balance).plus(realizedPnl.toFixed(8)) },
+      });
+    }
+
+    void this.telegram?.send(
+      `🔴 <b>Позиция закрыта вручную</b>\n` +
+        `Пара: <b>${position.symbol}</b>\n` +
+        `Цена выхода: <code>${exitPrice}</code>\n` +
+        `PnL: <b>${realizedPnl >= 0 ? '+' : ''}${realizedPnl.toFixed(2)}</b> USDT (${pnlPct.toFixed(2)}%)`,
+    );
+
+    return { status: 'closed', positionId: position.id, exitPrice, realizedPnl };
+  }
 }

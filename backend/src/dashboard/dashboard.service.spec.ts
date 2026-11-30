@@ -1,6 +1,7 @@
 import { Prisma } from '@prisma/client';
 import type { BinanceConnector } from '../broker/binance.connector.js';
 import type { PrismaService } from '../database/prisma.service.js';
+import type { TelegramNotificationService } from '../notifications/telegram-notification.service.js';
 import { DashboardService } from './dashboard.service.js';
 
 const openPosition = (symbol: string, entry: string, quantity: string) => ({
@@ -180,5 +181,81 @@ describe('DashboardService.getOpenPositions', () => {
     const [position] = await service.getOpenPositions();
 
     expect(position.currentPrice).toBe('—');
+  });
+});
+
+const makeCloseService = (position: object | null) => {
+  const prisma = {
+    position: {
+      findFirst: vi.fn().mockResolvedValue(position),
+      update: vi.fn().mockResolvedValue({}),
+    },
+    trade: { create: vi.fn().mockResolvedValue({}) },
+    exchangeAccount: {
+      findUnique: vi.fn().mockResolvedValue({ id: 'acc1', balance: new Prisma.Decimal('1000') }),
+      update: vi.fn().mockResolvedValue({}),
+    },
+  };
+  const broker = {
+    cancelOpenOrders: vi.fn().mockResolvedValue(1),
+    placeMarketOrder: vi.fn().mockResolvedValue({ orderId: '9', price: 110, quantity: 2 }),
+  };
+  const telegram = { send: vi.fn() };
+  const service = new DashboardService(
+    prisma as unknown as PrismaService,
+    broker as unknown as BinanceConnector,
+    telegram as unknown as TelegramNotificationService,
+  );
+  return { service, prisma, broker, telegram };
+};
+
+describe('DashboardService.closePositionManually', () => {
+  it('cancels protective orders, sells and closes the position', async () => {
+    const position = openPosition('BTCUSDT', '100', '2');
+    const { service, prisma, broker, telegram } = makeCloseService(position);
+
+    const result = await service.closePositionManually('p1');
+
+    expect(broker.cancelOpenOrders).toHaveBeenCalledWith('BTCUSDT');
+    expect(broker.placeMarketOrder).toHaveBeenCalledWith('BTCUSDT', 'SELL', position.quantity);
+    expect(result.status).toBe('closed');
+    expect(result.exitPrice).toBe(110);
+    // gross 20, fees 0.2 + 0.22 → 19.58
+    expect(result.realizedPnl).toBeCloseTo(19.58, 2);
+
+    expect(prisma.position.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 'p1' },
+        data: expect.objectContaining({ status: 'CLOSED' }),
+      }),
+    );
+    expect(prisma.trade.create.mock.calls[0][0].data.netProfit).toBeCloseTo(19.58, 2);
+    expect(prisma.exchangeAccount.update.mock.calls[0][0].data.balance.toString()).toBe('1019.58');
+    expect(telegram.send).toHaveBeenCalledWith(expect.stringContaining('закрыта вручную'));
+  });
+
+  it('still sells when the protective order is already gone', async () => {
+    const { service, broker } = makeCloseService(openPosition('ETHUSDT', '100', '1'));
+    broker.cancelOpenOrders.mockRejectedValue(new Error('order not found'));
+
+    const result = await service.closePositionManually('p1');
+
+    expect(result.status).toBe('closed');
+    expect(broker.placeMarketOrder).toHaveBeenCalled();
+  });
+
+  it('throws NotFound for a missing or already closed position', async () => {
+    const { service } = makeCloseService(null);
+
+    await expect(service.closePositionManually('p404')).rejects.toThrow(
+      'Открытая позиция не найдена',
+    );
+  });
+
+  it('throws BadRequest when the broker is unavailable', async () => {
+    const prisma = { position: { findFirst: vi.fn().mockResolvedValue(openPosition('BTCUSDT', '100', '1')) } };
+    const service = new DashboardService(prisma as unknown as PrismaService);
+
+    await expect(service.closePositionManually('p1')).rejects.toThrow('Биржа недоступна');
   });
 });

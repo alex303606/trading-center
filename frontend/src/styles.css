@@ -184,6 +184,18 @@ button.secondary:hover:not(:disabled) {
   color: #fca5a5;
 }
 
+button.sell-now {
+  background: transparent;
+  border: 1px solid var(--red);
+  color: #fca5a5;
+  padding: 4px 10px;
+  font-size: 12px;
+}
+
+button.sell-now:hover:not(:disabled) {
+  background: rgba(239, 68, 68, 0.12);
+}
+
 .chart {
   width: 100%;
   height: auto;

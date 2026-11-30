@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import {
   clearBacktests,
+  closePosition,
   fetchBacktests,
   fetchDecisions,
   fetchEquity,
@@ -129,6 +130,7 @@ export default function App() {
   const [isTriggering, setIsTriggering] = useState(false);
   const [runningBacktest, setRunningBacktest] = useState(false);
   const [clearingBacktests, setClearingBacktests] = useState(false);
+  const [closingPositionId, setClosingPositionId] = useState<string | null>(null);
   const [form, setForm] = useState({
     symbol: 'BTCUSDT',
     interval: '1h',
@@ -220,6 +222,20 @@ export default function App() {
       setBacktests([]);
     } finally {
       setClearingBacktests(false);
+    }
+  };
+
+  const onSellNow = async (position: PositionRow) => {
+    const ok = window.confirm(`Продать ${position.symbol} по текущей рыночной цене?`);
+    if (!ok) return;
+    setClosingPositionId(position.id);
+    try {
+      await closePosition(position.id);
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setClosingPositionId(null);
     }
   };
 
@@ -323,6 +339,7 @@ export default function App() {
                     <th>Стоп-лосс</th>
                     <th>Тейк-профит</th>
                     <th>PnL</th>
+                    <th>Действие</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -339,6 +356,15 @@ export default function App() {
                       <td>{fmt(p.takeProfit)}</td>
                       <td className={Number(p.unrealizedPnlUsdt) >= 0 ? 'pos' : 'neg'}>
                         {p.unrealizedPnlUsdt ?? '—'} USDT ({p.unrealizedPnlPct ?? '—'}%)
+                      </td>
+                      <td>
+                        <button
+                          className="sell-now"
+                          onClick={() => onSellNow(p)}
+                          disabled={closingPositionId === p.id}
+                        >
+                          {closingPositionId === p.id ? 'Продаём...' : 'Продать сейчас'}
+                        </button>
                       </td>
                     </tr>
                   ))}

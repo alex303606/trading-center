@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, NotFoundException, Optional, Post, Query } from '@nestjs/common';
+import { Body, Controller, Delete, Get, NotFoundException, Optional, Param, Post, Query } from '@nestjs/common';
 import { Criticality, RiskIncidentType } from '@prisma/client';
 import { BacktestingEngine } from '../backtest/backtesting.engine.js';
 import type { BacktestParams } from '../backtest/backtesting.engine.js';
@@ -98,6 +98,11 @@ export class DashboardController {
       this.prisma.trade.findMany({ orderBy: { closedAt: 'desc' }, take: 20 }),
     ]);
     return { positions, trades };
+  }
+
+  @Post('positions/:id/close')
+  async closePosition(@Param('id') id: string) {
+    return this.dashboardService.closePositionManually(id);
   }
 
   @Get('decisions')

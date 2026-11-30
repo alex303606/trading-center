@@ -46,3 +46,4 @@ export const triggerCycle = (symbol = 'BTCUSDT') => post('/cycle/trigger', { sym
 export const resetKillSwitch = () => post('/kill-switch/reset');
 export const runBacktest = (params: BacktestRunInput) => post('/backtests/run', params);
 export const clearBacktests = () => del('/backtests');
+export const closePosition = (id: string) => post(`/positions/${id}/close`);
