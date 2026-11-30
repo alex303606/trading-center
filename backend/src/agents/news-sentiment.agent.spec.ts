@@ -73,7 +73,7 @@ describe('NewsSentimentAgent.hasVeto', () => {
     const { agent, prisma } = makeAgent();
     prisma.marketNews.count.mockResolvedValue(1);
 
-    expect(await agent.hasVeto(4)).toBe(true);
+    expect(await agent.hasVeto()).toBe(true);
     expect(prisma.marketNews.count.mock.calls[0][0].where.veto).toBe(true);
     expect(prisma.marketNews.count.mock.calls[0][0].where.publishedAt.gte).toBeInstanceOf(Date);
   });
@@ -82,5 +82,22 @@ describe('NewsSentimentAgent.hasVeto', () => {
     const { agent, prisma } = makeAgent();
     prisma.marketNews.count.mockResolvedValue(0);
     expect(await agent.hasVeto()).toBe(false);
+  });
+
+  it('uses a strict 60-minute window: 30 minutes in, 61 minutes out', async () => {
+    const { agent, prisma } = makeAgent();
+    const now = Date.parse('2026-11-30T17:40:00Z');
+    const spy = vi.spyOn(Date, 'now').mockReturnValue(now);
+    prisma.marketNews.count.mockResolvedValue(1);
+
+    await agent.hasVeto();
+
+    const since = prisma.marketNews.count.mock.calls[0][0].where.publishedAt.gte as Date;
+    // a veto published 30 minutes ago is still inside the window
+    expect(now - 30 * 60 * 1000).toBeGreaterThanOrEqual(since.getTime());
+    // a veto published 61 minutes ago is outside the window
+    expect(now - 61 * 60 * 1000).toBeLessThan(since.getTime());
+
+    spy.mockRestore();
   });
 });

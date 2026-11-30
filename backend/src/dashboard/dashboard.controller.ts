@@ -26,7 +26,7 @@ export class DashboardController {
     const riskState = account
       ? await this.prisma.riskState.findUnique({ where: { exchangeAccountId: account.id } })
       : null;
-    const vetoSince = new Date(Date.now() - 4 * 60 * 60 * 1000);
+    const vetoSince = new Date(Date.now() - 60 * 60 * 1000);
     const vetoCount = await this.prisma.marketNews.count({
       where: { veto: true, publishedAt: { gte: vetoSince } },
     });

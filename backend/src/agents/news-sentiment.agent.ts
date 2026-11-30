@@ -72,8 +72,9 @@ export class NewsSentimentAgent {
     return processed;
   }
 
-  async hasVeto(hours = 4): Promise<boolean> {
-    const since = new Date(Date.now() - hours * 60 * 60 * 1000);
+  // Veto is strict: only a vetoed news published within the last 60 minutes blocks entries.
+  async hasVeto(windowMinutes = 60): Promise<boolean> {
+    const since = new Date(Date.now() - windowMinutes * 60 * 1000);
     const count = await this.prisma.marketNews.count({
       where: { veto: true, publishedAt: { gte: since } },
     });
