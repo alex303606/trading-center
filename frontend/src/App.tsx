@@ -244,17 +244,18 @@ export default function App() {
 
       <section className="panel status">
         <div className="stat">
-          <span className="label">Баланс</span>
+          <span className="label">Капитал счёта</span>
           <span className="value">{fmt(summary?.balance)} USDT</span>
-          <span className="muted">Свободно: {freeUsdt} USDT</span>
+          <span className="muted">Свободный кэш: {freeUsdt} USDT</span>
           {holdings.length === 0 ? (
             <span className="muted">В монетах: 0.00 USDT</span>
           ) : (
             <div className="holdings-row">
+              <span className="muted">В монетах:</span>
               {holdings.map((h) => (
                 <span key={h.asset} className="holding-badge">
                   <b>{h.asset}</b> {h.amount}
-                  <span className="muted"> {fmtUsd(h.valueUsdt)}</span>
+                  <span className="muted"> · {fmtUsd(h.valueUsdt)}</span>
                 </span>
               ))}
             </div>
@@ -330,36 +331,40 @@ export default function App() {
           {positions.length === 0 ? (
             <div className="muted">Нет открытых позиций</div>
           ) : (
-            <table>
-              <thead>
-                <tr>
-                  <th>Пара</th>
-                  <th>Сторона</th>
-                  <th>Кол-во</th>
-                  <th>Вход</th>
-                  <th>Текущая</th>
-                  <th>Стоп-лосс</th>
-                  <th>Тейк-профит</th>
-                  <th>PnL</th>
-                </tr>
-              </thead>
-              <tbody>
-                {positions.map((p) => (
-                  <tr key={p.id}>
-                    <td>{p.symbol}</td>
-                    <td className={p.side === 'BUY' ? 'long' : 'short'}>{SIDE_LABELS[p.side] ?? p.side}</td>
-                    <td>{fmt(p.quantity, 6)}</td>
-                    <td>{fmt(p.entryPrice)}</td>
-                    <td>{p.currentPrice ?? '—'}</td>
-                    <td>{fmt(p.stopLoss)}</td>
-                    <td>{fmt(p.takeProfit)}</td>
-                    <td className={Number(p.unrealizedPnlUsdt) >= 0 ? 'pos' : 'neg'}>
-                      {p.unrealizedPnlUsdt ?? '—'} USDT ({p.unrealizedPnlPct ?? '—'}%)
-                    </td>
+            <div className="table-scroll">
+              <table className="positions-table">
+                <thead>
+                  <tr>
+                    <th>Пара</th>
+                    <th>Сторона</th>
+                    <th>Кол-во</th>
+                    <th>Вход</th>
+                    <th>Текущая</th>
+                    <th>Стоп-лосс</th>
+                    <th>Тейк-профит</th>
+                    <th>PnL</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {positions.map((p) => (
+                    <tr key={p.id}>
+                      <td>{p.symbol}</td>
+                      <td className={p.side === 'BUY' ? 'long' : 'short'}>
+                        {SIDE_LABELS[p.side] ?? p.side}
+                      </td>
+                      <td>{fmt(p.quantity, 6)}</td>
+                      <td>{fmt(p.entryPrice)}</td>
+                      <td>{p.currentPrice ?? '—'}</td>
+                      <td>{fmt(p.stopLoss)}</td>
+                      <td>{fmt(p.takeProfit)}</td>
+                      <td className={Number(p.unrealizedPnlUsdt) >= 0 ? 'pos' : 'neg'}>
+                        {p.unrealizedPnlUsdt ?? '—'} USDT ({p.unrealizedPnlPct ?? '—'}%)
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           )}
 
           <h3>Последние сделки</h3>

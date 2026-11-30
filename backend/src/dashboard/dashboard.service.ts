@@ -2,7 +2,6 @@ import { Injectable, Optional } from '@nestjs/common';
 import type { Position } from '@prisma/client';
 import { BinanceConnector } from '../broker/binance.connector.js';
 import { PrismaService } from '../database/prisma.service.js';
-import { whitelistSymbols } from '../trading/market-screener.service.js';
 import { baseAsset } from '../trading/trading-cycle.worker.js';
 
 export interface Holding {
@@ -69,48 +68,40 @@ export class DashboardService {
   }
 
   private async computeBreakdown(): Promise<BalanceBreakdown> {
-    const broker = this.broker;
-    if (!broker) {
-      return { freeUsdt: '0', holdings: [] };
-    }
     try {
-      const [balances, openPositions] = await Promise.all([
-        broker.getBalance(),
-        this.prisma.position.findMany({ where: { status: 'OPEN' }, select: { symbol: true } }),
+      const [account, positions] = await Promise.all([
+        this.prisma.exchangeAccount.findFirst({ where: { isActive: true } }),
+        this.prisma.position.findMany({ where: { status: 'OPEN' }, orderBy: { openedAt: 'desc' } }),
       ]);
-      const usdt = balances.find((b) => b.asset === 'USDT');
-      const freeUsdt = usdt ? Number(usdt.free) : 0;
-
-      // Only value assets we actually trade (whitelist) or currently hold — the
-      // testnet account is full of dust coins we must not query one by one.
-      const allowed = this.allowedAssets(openPositions.map((p) => p.symbol));
-      const candidates = balances.filter((b) => {
-        if (b.asset === 'USDT') return false;
-        if (Number(b.free) + Number(b.locked) <= 0) return false;
-        return allowed.has(b.asset.toUpperCase());
-      });
-
-      const prices = await Promise.allSettled(
-        candidates.map((b) => withTimeout(broker.getTicker24h(`${b.asset}USDT`), PRICE_TIMEOUT_MS)),
-      );
-
+      const broker = this.broker;
       const holdings: Holding[] = [];
-      candidates.forEach((balance, index) => {
-        const result = prices[index];
-        if (result.status !== 'fulfilled') return;
-        const amount = Number(balance.free) + Number(balance.locked);
-        const valueUsdt = amount * result.value.lastPrice;
-        if (valueUsdt > MIN_HOLDING_VALUE_USDT) {
-          holdings.push({
-            asset: balance.asset,
-            amount: formatAmount(amount),
-            valueUsdt: valueUsdt.toFixed(2),
-          });
-        }
-      });
-      return { freeUsdt: freeUsdt.toString(), holdings };
+
+      if (broker && positions.length > 0) {
+        const prices = await Promise.allSettled(
+          positions.map((p) => withTimeout(broker.getTicker24h(p.symbol), PRICE_TIMEOUT_MS)),
+        );
+        positions.forEach((position, index) => {
+          const result = prices[index];
+          if (result.status !== 'fulfilled') return;
+          const amount = Number(position.quantity);
+          const valueUsdt = amount * result.value.lastPrice;
+          if (valueUsdt > MIN_HOLDING_VALUE_USDT) {
+            holdings.push({
+              asset: baseAsset(position.symbol),
+              amount: formatAmount(amount),
+              valueUsdt: valueUsdt.toFixed(2),
+            });
+          }
+        });
+      }
+
+      // Free cash is derived from the equity so that free + holdings = capital, to the cent.
+      const holdingsTotal = holdings.reduce((sum, h) => sum + Number(h.valueUsdt), 0);
+      const balance = Number(account?.balance ?? 0);
+      const free = Math.max(0, Math.round((balance - holdingsTotal) * 100) / 100);
+      return { freeUsdt: free.toFixed(2), holdings };
     } catch {
-      return { freeUsdt: '0', holdings: [] };
+      return { freeUsdt: '0.00', holdings: [] };
     }
   }
 
@@ -160,15 +151,4 @@ export class DashboardService {
     });
   }
 
-  private allowedAssets(openSymbols: string[]): Set<string> {
-    const allowed = new Set<string>();
-    for (const entry of whitelistSymbols()) {
-      allowed.add(entry);
-      allowed.add(baseAsset(entry));
-    }
-    for (const symbol of openSymbols) {
-      allowed.add(baseAsset(symbol));
-    }
-    return allowed;
-  }
 }

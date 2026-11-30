@@ -226,6 +226,17 @@ th {
   font-weight: 500;
 }
 
+.table-scroll {
+  overflow-x: auto;
+}
+
+.positions-table th,
+.positions-table td {
+  white-space: nowrap;
+  padding: 8px 10px;
+  font-size: 12px;
+}
+
 .pos {
   color: var(--green);
 }
