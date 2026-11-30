@@ -386,3 +386,27 @@ describe('BinanceConnector.placeOrder actual post-fee quantity', () => {
     );
   });
 });
+
+describe('BinanceConnector.safeSellPosition', () => {
+  it('waits out a lock and re-cancels before selling the free balance', async () => {
+    const newOrder = vi.fn().mockResolvedValue({
+      orderId: 9,
+      symbol: 'BTCUSDT',
+      status: 'FILLED',
+      fills: [{ price: '98', qty: '0.998', commission: '0', commissionAsset: 'BTC' }],
+    });
+    const cancelAllOpenOrdersOnASymbol = vi.fn().mockResolvedValue([]);
+    const accountInformation = vi
+      .fn()
+      .mockResolvedValueOnce({ balances: [{ asset: 'BTC', free: '0', locked: '1' }] })
+      .mockResolvedValueOnce({ balances: [{ asset: 'BTC', free: '0.998', locked: '0' }] });
+    const client = { newOrder, cancelAllOpenOrdersOnASymbol, accountInformation } as unknown as Spot;
+    const connector = makeConnector({}, client);
+
+    const result = await connector.safeSellPosition('BTCUSDT', 1);
+
+    expect(cancelAllOpenOrdersOnASymbol).toHaveBeenCalledTimes(2);
+    expect(newOrder).toHaveBeenCalledWith('BTCUSDT', 'SELL', 'MARKET', { quantity: 0.998 });
+    expect(result.quantity).toBeCloseTo(0.998, 3);
+  });
+});

@@ -1,4 +1,4 @@
-import { Injectable, Optional } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { Prisma } from '@prisma/client';
 import { NewsSentimentAgent } from '../agents/news-sentiment.agent.js';
@@ -15,6 +15,7 @@ export const MAX_OPEN_POSITIONS = 3;
 export const MAX_PORTFOLIO_RISK_PCT = 4.5;
 const MAIN_TIMEFRAME = '1h';
 const TREND_TIMEFRAME = '4h';
+const WATCHDOG_TIMEOUT_MS = 180_000;
 
 export interface CycleResult {
   status: 'completed' | 'skipped' | 'failed';
@@ -48,6 +49,7 @@ interface DbPosition {
 export class TradingCycleWorker {
   private isRunning = false;
   private lastRunAt: Date | null = null;
+  private startedAt: number | null = null;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -85,12 +87,7 @@ export class TradingCycleWorker {
 
         if (hitStop || hitTake) {
           const reason: 'STOP_LOSS' | 'TAKE_PROFIT' = hitStop ? 'STOP_LOSS' : 'TAKE_PROFIT';
-          try {
-            await this.broker.cancelOpenOrders(position.symbol);
-          } catch {
-            // best effort: the protective order may already be gone
-          }
-          const order = await this.broker.placeMarketOrder(position.symbol, 'SELL', position.quantity);
+          const order = await this.broker.safeSellPosition(position.symbol, Number(position.quantity));
           const fee = order.price * order.quantity * 0.001;
           await this.closePosition(account.id, position, order.price, fee, reason);
           closed += 1;
@@ -126,9 +123,17 @@ export class TradingCycleWorker {
 
   async runCycle(symbols?: string | string[]): Promise<CycleResult> {
     if (this.isRunning) {
-      return { status: 'skipped', reason: 'cycle already running' };
+      if (this.startedAt != null && Date.now() - this.startedAt > WATCHDOG_TIMEOUT_MS) {
+        // A previous cycle hung (network/VPN blip): reset the flag and run a fresh one.
+        Logger.warn('Trading cycle hung longer than 3 minutes — resetting the running flag');
+        this.isRunning = false;
+        this.startedAt = null;
+      } else {
+        return { status: 'skipped', reason: 'cycle already running' };
+      }
     }
     this.isRunning = true;
+    this.startedAt = Date.now();
     try {
       const account = await this.prisma.exchangeAccount.findFirst({ where: { isActive: true } });
       if (!account) {
@@ -195,6 +200,7 @@ export class TradingCycleWorker {
       return { status: 'failed', reason: error instanceof Error ? error.message : String(error) };
     } finally {
       this.isRunning = false;
+      this.startedAt = null;
       this.lastRunAt = new Date();
     }
   }
@@ -282,7 +288,9 @@ export class TradingCycleWorker {
       const side: TradeSide = position.side === 'BUY' ? 'LONG' : 'SHORT';
 
       if (isTimeStop(side, position.entryPrice, position.stopLoss, current, position.openedAt, now)) {
-        await this.closePosition(accountId, position, current);
+        const order = await this.broker.safeSellPosition(position.symbol, Number(position.quantity));
+        const fee = order.price * order.quantity * 0.001;
+        await this.closePosition(accountId, position, order.price, fee);
       }
     }
   }

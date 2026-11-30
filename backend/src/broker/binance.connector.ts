@@ -271,4 +271,30 @@ export class BinanceConnector implements IBrokerConnector {
 
     return { orderId: String(order.orderId), price, quantity: Number(rounded) };
   }
+
+  // Sell everything we can for a position: release the protective OCO, wait out a
+  // possible 1ms lock, then market-sell the actual free balance (floor to stepSize).
+  async safeSellPosition(
+    symbol: string,
+    fallbackQty: number,
+  ): Promise<{ orderId: string; price: number; quantity: number }> {
+    const base = this.baseAsset(symbol);
+    const baseBalance = async () => {
+      const balances = await this.getBalance(base);
+      return balances[0] ?? null;
+    };
+
+    await this.cancelOpenOrders(symbol).catch(() => undefined);
+    let balance = await baseBalance();
+    if (balance && Number(balance.locked) > 0) {
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      await this.cancelOpenOrders(symbol).catch(() => undefined);
+      balance = await baseBalance();
+    }
+
+    const filters = await this.getSymbolFilters(symbol);
+    const free = balance ? Number(balance.free) : 0;
+    const quantity = Number(roundToStep(free > 0 ? free : fallbackQty, filters.stepSize));
+    return this.placeMarketOrder(symbol, 'SELL', quantity);
+  }
 }

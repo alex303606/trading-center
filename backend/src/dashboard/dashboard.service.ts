@@ -173,14 +173,8 @@ export class DashboardService {
       throw new BadRequestException('Биржа недоступна');
     }
 
-    // Release locked coins: cancel a protective OCO/stop (already filled or gone — fine).
-    try {
-      await broker.cancelOpenOrders(position.symbol);
-    } catch {
-      // order already executed / not found on the exchange — safe to continue
-    }
-
-    const order = await broker.placeMarketOrder(position.symbol, 'SELL', position.quantity);
+    // Release the protective OCO/stop and sell the actual free balance (floor to stepSize).
+    const order = await broker.safeSellPosition(position.symbol, Number(position.quantity));
     const exitPrice = order.price;
     const entry = Number(position.entryPrice);
     const quantity = order.quantity;

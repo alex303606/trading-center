@@ -197,8 +197,7 @@ const makeCloseService = (position: object | null) => {
     },
   };
   const broker = {
-    cancelOpenOrders: vi.fn().mockResolvedValue(1),
-    placeMarketOrder: vi.fn().mockResolvedValue({ orderId: '9', price: 110, quantity: 2 }),
+    safeSellPosition: vi.fn().mockResolvedValue({ orderId: '9', price: 110, quantity: 2 }),
   };
   const telegram = { send: vi.fn() };
   const service = new DashboardService(
@@ -210,14 +209,13 @@ const makeCloseService = (position: object | null) => {
 };
 
 describe('DashboardService.closePositionManually', () => {
-  it('cancels protective orders, sells and closes the position', async () => {
+  it('sells via safeSellPosition and closes the position', async () => {
     const position = openPosition('BTCUSDT', '100', '2');
     const { service, prisma, broker, telegram } = makeCloseService(position);
 
     const result = await service.closePositionManually('p1');
 
-    expect(broker.cancelOpenOrders).toHaveBeenCalledWith('BTCUSDT');
-    expect(broker.placeMarketOrder).toHaveBeenCalledWith('BTCUSDT', 'SELL', position.quantity);
+    expect(broker.safeSellPosition).toHaveBeenCalledWith('BTCUSDT', 2);
     expect(result.status).toBe('closed');
     expect(result.exitPrice).toBe(110);
     // gross 20, fees 0.2 + 0.22 → 19.58
@@ -232,16 +230,6 @@ describe('DashboardService.closePositionManually', () => {
     expect(prisma.trade.create.mock.calls[0][0].data.netProfit).toBeCloseTo(19.58, 2);
     expect(prisma.exchangeAccount.update.mock.calls[0][0].data.balance.toString()).toBe('1019.58');
     expect(telegram.send).toHaveBeenCalledWith(expect.stringContaining('закрыта вручную'));
-  });
-
-  it('still sells when the protective order is already gone', async () => {
-    const { service, broker } = makeCloseService(openPosition('ETHUSDT', '100', '1'));
-    broker.cancelOpenOrders.mockRejectedValue(new Error('order not found'));
-
-    const result = await service.closePositionManually('p1');
-
-    expect(result.status).toBe('closed');
-    expect(broker.placeMarketOrder).toHaveBeenCalled();
   });
 
   it('throws NotFound for a missing or already closed position', async () => {

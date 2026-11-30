@@ -22,7 +22,7 @@ export class LlmClient {
 
   async completeJson<T>(model: string, messages: ChatMessage[], options: LlmOptions = {}): Promise<T> {
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), options.timeoutMs ?? 30_000);
+    const timeout = setTimeout(() => controller.abort(), options.timeoutMs ?? 45_000);
 
     try {
       const response = await fetch(`${this.baseUrl}/chat/completions`, {
