@@ -7,6 +7,7 @@ import { TelegramNotificationService } from '../notifications/telegram-notificat
 import { computeDailyLoss } from '../risk/risk-guard.service.js';
 import { MarketScreenerService } from '../trading/market-screener.service.js';
 import { MAX_OPEN_POSITIONS, TradingCycleWorker } from '../trading/trading-cycle.worker.js';
+import { DashboardService } from './dashboard.service.js';
 
 @Controller('api/dashboard')
 export class DashboardController {
@@ -15,6 +16,7 @@ export class DashboardController {
     private readonly worker: TradingCycleWorker,
     private readonly screener: MarketScreenerService,
     private readonly backtestEngine: BacktestingEngine,
+    private readonly dashboardService: DashboardService,
     @Optional() private readonly telegram?: TelegramNotificationService,
   ) {}
 
@@ -40,9 +42,12 @@ export class DashboardController {
     }
     const openPositionsCount = await this.prisma.position.count({ where: { status: 'OPEN' } });
     const drawdown = Number(riskState?.drawdownPct ?? 0);
+    const breakdown = await this.dashboardService.getBalanceBreakdown();
 
     return {
       balance: account?.balance?.toString() ?? '0',
+      freeUsdt: breakdown.freeUsdt,
+      holdings: breakdown.holdings,
       risk: {
         drawdownPct: riskState?.drawdownPct?.toString() ?? '0',
         thresholdPct: '15',

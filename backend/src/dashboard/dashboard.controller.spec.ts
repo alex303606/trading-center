@@ -6,6 +6,7 @@ import type { TelegramNotificationService } from '../notifications/telegram-noti
 import type { MarketScreenerService } from '../trading/market-screener.service.js';
 import type { TradingCycleWorker } from '../trading/trading-cycle.worker.js';
 import { DashboardController } from './dashboard.controller.js';
+import type { DashboardService } from './dashboard.service.js';
 
 const makeController = () => {
   const prisma = {
@@ -27,19 +28,27 @@ const makeController = () => {
   const screener = { pickSymbols: vi.fn().mockResolvedValue(['BTCUSDT', 'ETHUSDT']) };
   const backtestEngine = { run: vi.fn() };
   const telegram = { send: vi.fn() };
+  const dashboardService = {
+    getBalanceBreakdown: vi.fn().mockResolvedValue({ freeUsdt: '1000', holdings: [] }),
+  };
   const controller = new DashboardController(
     prisma as unknown as PrismaService,
     worker as unknown as TradingCycleWorker,
     screener as unknown as MarketScreenerService,
     backtestEngine as unknown as BacktestingEngine,
+    dashboardService as unknown as DashboardService,
     telegram as unknown as TelegramNotificationService,
   );
-  return { controller, prisma, worker, screener, backtestEngine, telegram };
+  return { controller, prisma, worker, screener, backtestEngine, dashboardService, telegram };
 };
 
 describe('DashboardController.summary', () => {
   it('returns balance, drawdown, daily loss and risk multiplier', async () => {
-    const { controller, prisma, worker } = makeController();
+    const { controller, prisma, worker, dashboardService } = makeController();
+    dashboardService.getBalanceBreakdown.mockResolvedValue({
+      freeUsdt: '850.25',
+      holdings: [{ asset: 'ETH', amount: '5.6746', valueUsdt: '9500.00' }],
+    });
     prisma.exchangeAccount.findFirst.mockResolvedValue({ id: 'acc1', balance: new Prisma.Decimal(1000.5) });
     prisma.riskState.findUnique.mockResolvedValue({
       drawdownPct: new Prisma.Decimal(7.5),
@@ -54,6 +63,8 @@ describe('DashboardController.summary', () => {
     const summary = await controller.summary();
 
     expect(summary.balance).toBe('1000.5');
+    expect(summary.freeUsdt).toBe('850.25');
+    expect(summary.holdings).toEqual([{ asset: 'ETH', amount: '5.6746', valueUsdt: '9500.00' }]);
     expect(summary.risk.drawdownPct).toBe('7.5');
     expect(summary.risk.killSwitchActive).toBe(false);
     expect(summary.dailyLossPct).toBe('0.9896');

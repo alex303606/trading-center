@@ -18,7 +18,7 @@ export const DEFAULT_MIN_QUOTE_VOLUME_USDT = 100_000_000;
 export const SCREENER_TOP_N = 5;
 const CACHE_TTL_MS = 60 * 60 * 1000;
 
-function whitelistSymbols(): string[] {
+export function whitelistSymbols(): string[] {
   return (process.env.TRADING_WHITELIST ?? '')
     .split(',')
     .map((s) => s.trim().toUpperCase())

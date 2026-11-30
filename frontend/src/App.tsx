@@ -29,6 +29,9 @@ const fmt = (value: string | number | null | undefined, digits = 2): string => {
   return Number.isFinite(n) ? n.toFixed(digits) : '—';
 };
 
+const fmtUsd = (value: string | number): string =>
+  `~$${String(Math.round(Number(value ?? 0))).replace(/\B(?=(\d{3})+(?!\d))/g, ' ')}`;
+
 const fmtTime = (iso: string): string => {
   const d = new Date(iso);
   const p = (n: number) => String(n).padStart(2, '0');
@@ -227,6 +230,10 @@ export default function App() {
   const drawdownPct = Math.min(100, Math.max(0, (drawdown / 15) * 100));
   const dailyLoss = Number(summary?.dailyLossPct ?? 0);
   const dailyLossPct = Math.min(100, Math.max(0, (dailyLoss / 3.5) * 100));
+  const freeUsdt = Number(summary?.freeUsdt ?? 0).toFixed(2);
+  const holdings = [...(summary?.holdings ?? [])].sort(
+    (a, b) => Number(b.valueUsdt) - Number(a.valueUsdt),
+  );
 
   return (
     <main className="app">
@@ -239,6 +246,19 @@ export default function App() {
         <div className="stat">
           <span className="label">Баланс</span>
           <span className="value">{fmt(summary?.balance)} USDT</span>
+          <span className="muted">Свободно: {freeUsdt} USDT</span>
+          {holdings.length === 0 ? (
+            <span className="muted">В монетах: 0.00 USDT</span>
+          ) : (
+            <div className="holdings-row">
+              {holdings.map((h) => (
+                <span key={h.asset} className="holding-badge">
+                  <b>{h.asset}</b> {h.amount}
+                  <span className="muted"> {fmtUsd(h.valueUsdt)}</span>
+                </span>
+              ))}
+            </div>
+          )}
         </div>
         <div className="stat">
           <span className="label">Просадка</span>

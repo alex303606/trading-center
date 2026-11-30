@@ -1,5 +1,13 @@
+export interface Holding {
+  asset: string;
+  amount: string;
+  valueUsdt: string;
+}
+
 export interface Summary {
   balance: string;
+  freeUsdt: string;
+  holdings: Holding[];
   risk: { drawdownPct: string; thresholdPct: string; killSwitchActive: boolean };
   dailyLossPct: string;
   activeRiskMultiplier: number;
