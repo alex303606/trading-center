@@ -306,11 +306,7 @@ export default function App() {
       </section>
 
       <section className="grid">
-        <div className="panel">
-          <h2>Кривая капитала</h2>
-          <EquityChart points={equity} />
-        </div>
-        <div className="panel">
+        <div className="panel wide">
           <h2>Открытые позиции</h2>
           {positions.length === 0 ? (
             <div className="muted">Нет открытых позиций</div>
@@ -378,6 +374,11 @@ export default function App() {
               </tbody>
             </table>
           )}
+        </div>
+
+        <div className="panel">
+          <h2>Кривая капитала</h2>
+          <EquityChart points={equity} />
         </div>
 
         <div className="panel">
