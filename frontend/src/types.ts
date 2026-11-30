@@ -34,6 +34,9 @@ export interface PositionRow {
   stopLoss: string;
   takeProfit: string | null;
   openedAt: string;
+  currentPrice?: string;
+  unrealizedPnlUsdt?: string;
+  unrealizedPnlPct?: string;
 }
 
 export interface Trade {

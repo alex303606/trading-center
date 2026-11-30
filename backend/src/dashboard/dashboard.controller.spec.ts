@@ -30,6 +30,7 @@ const makeController = () => {
   const telegram = { send: vi.fn() };
   const dashboardService = {
     getBalanceBreakdown: vi.fn().mockResolvedValue({ freeUsdt: '1000', holdings: [] }),
+    getOpenPositions: vi.fn().mockResolvedValue([]),
   };
   const controller = new DashboardController(
     prisma as unknown as PrismaService,
@@ -145,7 +146,7 @@ describe('DashboardController lists and triggers', () => {
   });
 
   it('returns equity, positions, decisions and backtests', async () => {
-    const { controller, prisma } = makeController();
+    const { controller, prisma, dashboardService } = makeController();
     prisma.equitySnapshot.findMany.mockResolvedValue([]);
     prisma.position.findMany.mockResolvedValue([]);
     prisma.trade.findMany.mockResolvedValue([]);
@@ -158,7 +159,7 @@ describe('DashboardController lists and triggers', () => {
     await controller.backtests();
 
     expect(prisma.equitySnapshot.findMany).toHaveBeenCalled();
-    expect(prisma.position.findMany).toHaveBeenCalled();
+    expect(dashboardService.getOpenPositions).toHaveBeenCalled();
     expect(prisma.agentDecisionLog.findMany).toHaveBeenCalled();
     expect(prisma.backtestRun.findMany).toHaveBeenCalled();
   });

@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client';
 import type { BinanceConnector } from '../broker/binance.connector.js';
 import type { PrismaService } from '../database/prisma.service.js';
 import { DashboardService } from './dashboard.service.js';
@@ -142,5 +143,80 @@ describe('DashboardService.getBalanceBreakdown', () => {
     const service = new DashboardService(prisma as unknown as PrismaService);
 
     expect(await service.getBalanceBreakdown()).toEqual({ freeUsdt: '0', holdings: [] });
+  });
+});
+
+const makePositionsService = (positions: object[], prices: Record<string, number>) => {
+  const prisma = { position: { findMany: vi.fn().mockResolvedValue(positions) } };
+  const broker = {
+    getBalance: vi.fn(),
+    getTicker24h: vi.fn().mockImplementation(async (symbol: string) => {
+      const price = prices[symbol];
+      if (price == null) throw new Error('no pair');
+      return { symbol, quoteVolume: 0, lastPrice: price };
+    }),
+  };
+  const service = new DashboardService(
+    prisma as unknown as PrismaService,
+    broker as unknown as BinanceConnector,
+  );
+  return { service, prisma, broker };
+};
+
+const openPosition = (symbol: string, entry: string, quantity: string) => ({
+  id: 'p1',
+  exchangeAccountId: 'acc1',
+  symbol,
+  side: 'BUY',
+  quantity: new Prisma.Decimal(quantity),
+  entryPrice: new Prisma.Decimal(entry),
+  stopLoss: new Prisma.Decimal(99),
+  takeProfit: null,
+  status: 'OPEN',
+  openedAt: new Date(),
+  closedAt: null,
+});
+
+describe('DashboardService.getOpenPositions', () => {
+  it('enriches positions with current price and unrealized PnL', async () => {
+    const { service } = makePositionsService([openPosition('BTCUSDT', '100', '2')], {
+      BTCUSDT: 110,
+    });
+
+    const [position] = await service.getOpenPositions();
+
+    expect(position.currentPrice).toBe('110');
+    expect(position.unrealizedPnlUsdt).toBe('20.00');
+    expect(position.unrealizedPnlPct).toBe('10.00');
+  });
+
+  it('marks values unavailable when the ticker fails', async () => {
+    const { service } = makePositionsService([openPosition('BTCUSDT', '100', '2')], {});
+
+    const [position] = await service.getOpenPositions();
+
+    expect(position.currentPrice).toBe('—');
+    expect(position.unrealizedPnlUsdt).toBe('—');
+    expect(position.unrealizedPnlPct).toBe('—');
+  });
+
+  it('caches positions for 10 seconds', async () => {
+    const { service, prisma } = makePositionsService([openPosition('BTCUSDT', '100', '2')], {
+      BTCUSDT: 110,
+    });
+
+    await service.getOpenPositions();
+    await service.getOpenPositions();
+
+    expect(prisma.position.findMany).toHaveBeenCalledTimes(1);
+  });
+
+  it('marks positions unavailable without a broker', async () => {
+    const prisma = { position: { findMany: vi.fn().mockResolvedValue([openPosition('BTCUSDT', '100', '2')]) } };
+    const service = new DashboardService(prisma as unknown as PrismaService);
+
+    const [position] = await service.getOpenPositions();
+
+    expect(position.currentPrice).toBe('—');
   });
 });

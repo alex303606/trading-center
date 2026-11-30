@@ -94,7 +94,7 @@ export class DashboardController {
   @Get('positions')
   async positions() {
     const [positions, trades] = await Promise.all([
-      this.prisma.position.findMany({ where: { status: 'OPEN' }, orderBy: { openedAt: 'desc' } }),
+      this.dashboardService.getOpenPositions(),
       this.prisma.trade.findMany({ orderBy: { closedAt: 'desc' }, take: 20 }),
     ]);
     return { positions, trades };

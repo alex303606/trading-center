@@ -337,8 +337,10 @@ export default function App() {
                   <th>Сторона</th>
                   <th>Кол-во</th>
                   <th>Вход</th>
+                  <th>Текущая</th>
                   <th>Стоп-лосс</th>
                   <th>Тейк-профит</th>
+                  <th>PnL</th>
                 </tr>
               </thead>
               <tbody>
@@ -348,8 +350,12 @@ export default function App() {
                     <td className={p.side === 'BUY' ? 'long' : 'short'}>{SIDE_LABELS[p.side] ?? p.side}</td>
                     <td>{fmt(p.quantity, 6)}</td>
                     <td>{fmt(p.entryPrice)}</td>
+                    <td>{p.currentPrice ?? '—'}</td>
                     <td>{fmt(p.stopLoss)}</td>
                     <td>{fmt(p.takeProfit)}</td>
+                    <td className={Number(p.unrealizedPnlUsdt) >= 0 ? 'pos' : 'neg'}>
+                      {p.unrealizedPnlUsdt ?? '—'} USDT ({p.unrealizedPnlPct ?? '—'}%)
+                    </td>
                   </tr>
                 ))}
               </tbody>

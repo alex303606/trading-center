@@ -1,4 +1,5 @@
 import { Injectable, Optional } from '@nestjs/common';
+import type { Position } from '@prisma/client';
 import { BinanceConnector } from '../broker/binance.connector.js';
 import { PrismaService } from '../database/prisma.service.js';
 import { whitelistSymbols } from '../trading/market-screener.service.js';
@@ -15,9 +16,16 @@ export interface BalanceBreakdown {
   holdings: Holding[];
 }
 
+export type EnrichedPosition = Position & {
+  currentPrice: string;
+  unrealizedPnlUsdt: string;
+  unrealizedPnlPct: string;
+};
+
 const MIN_HOLDING_VALUE_USDT = 1;
 const PRICE_TIMEOUT_MS = 3000;
 const CACHE_TTL_MS = 15_000;
+const POSITIONS_CACHE_TTL_MS = 10_000;
 
 function formatAmount(value: number): string {
   return value.toFixed(6).replace(/\.?0+$/, '');
@@ -43,6 +51,7 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
 @Injectable()
 export class DashboardService {
   private cached: { at: number; value: BalanceBreakdown } | null = null;
+  private positionsCache: { at: number; value: EnrichedPosition[] } | null = null;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -103,6 +112,52 @@ export class DashboardService {
     } catch {
       return { freeUsdt: '0', holdings: [] };
     }
+  }
+
+  async getOpenPositions(): Promise<EnrichedPosition[]> {
+    const now = Date.now();
+    if (this.positionsCache && now - this.positionsCache.at < POSITIONS_CACHE_TTL_MS) {
+      return this.positionsCache.value;
+    }
+    const value = await this.computeOpenPositions();
+    this.positionsCache = { at: now, value };
+    return value;
+  }
+
+  private async computeOpenPositions(): Promise<EnrichedPosition[]> {
+    const positions = await this.prisma.position.findMany({
+      where: { status: 'OPEN' },
+      orderBy: { openedAt: 'desc' },
+    });
+    const broker = this.broker;
+    const unavailable = (position: Position): EnrichedPosition => ({
+      ...position,
+      currentPrice: '—',
+      unrealizedPnlUsdt: '—',
+      unrealizedPnlPct: '—',
+    });
+    if (!broker || positions.length === 0) {
+      return positions.map(unavailable);
+    }
+
+    const prices = await Promise.allSettled(
+      positions.map((p) => withTimeout(broker.getTicker24h(p.symbol), PRICE_TIMEOUT_MS)),
+    );
+    return positions.map((position, index) => {
+      const result = prices[index];
+      if (result.status !== 'fulfilled') return unavailable(position);
+      const current = result.value.lastPrice;
+      const entry = Number(position.entryPrice);
+      const quantity = Number(position.quantity);
+      const pnl = (current - entry) * quantity;
+      const pnlPct = entry > 0 ? ((current - entry) / entry) * 100 : 0;
+      return {
+        ...position,
+        currentPrice: current.toString(),
+        unrealizedPnlUsdt: pnl.toFixed(2),
+        unrealizedPnlPct: pnlPct.toFixed(2),
+      };
+    });
   }
 
   private allowedAssets(openSymbols: string[]): Set<string> {
