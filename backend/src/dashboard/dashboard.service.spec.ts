@@ -65,7 +65,9 @@ describe('DashboardService.getBalanceBreakdown', () => {
 
     const breakdown = await service.getBalanceBreakdown();
 
-    expect(breakdown.holdings).toEqual([{ asset: 'ETH', amount: '9.5', valueUsdt: '9500.00' }]);
+    expect(breakdown.holdings).toEqual([
+      { asset: 'ETH', amount: '9.5', priceUsdt: '1000.00', valueUsdt: '9500.00', sharePct: '95.0' },
+    ]);
     expect(breakdown.freeUsdt).toBe('500.00');
     expect(broker.getTicker24h).toHaveBeenCalledTimes(1);
   });

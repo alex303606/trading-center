@@ -102,27 +102,6 @@ h3 {
   font-weight: 600;
 }
 
-.holdings-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-top: 8px;
-}
-
-.holding-badge {
-  background: rgba(30, 41, 59, 0.9);
-  border: 1px solid rgba(51, 65, 85, 0.8);
-  border-radius: 6px;
-  padding: 2px 8px;
-  font-size: 12px;
-  color: #cbd5e1;
-  white-space: nowrap;
-}
-
-.holding-badge b {
-  color: var(--text);
-}
-
 .badge {
   border-radius: 8px;
   padding: 8px 12px;

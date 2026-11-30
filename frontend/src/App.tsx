@@ -29,9 +29,6 @@ const fmt = (value: string | number | null | undefined, digits = 2): string => {
   return Number.isFinite(n) ? n.toFixed(digits) : '—';
 };
 
-const fmtUsd = (value: string | number): string =>
-  `~$${String(Math.round(Number(value ?? 0))).replace(/\B(?=(\d{3})+(?!\d))/g, ' ')}`;
-
 const fmtTime = (iso: string): string => {
   const d = new Date(iso);
   const p = (n: number) => String(n).padStart(2, '0');
@@ -247,19 +244,6 @@ export default function App() {
           <span className="label">Капитал счёта</span>
           <span className="value">{fmt(summary?.balance)} USDT</span>
           <span className="muted">Свободный кэш: {freeUsdt} USDT</span>
-          {holdings.length === 0 ? (
-            <span className="muted">В монетах: 0.00 USDT</span>
-          ) : (
-            <div className="holdings-row">
-              <span className="muted">В монетах:</span>
-              {holdings.map((h) => (
-                <span key={h.asset} className="holding-badge">
-                  <b>{h.asset}</b> {h.amount}
-                  <span className="muted"> · {fmtUsd(h.valueUsdt)}</span>
-                </span>
-              ))}
-            </div>
-          )}
         </div>
         <div className="stat">
           <span className="label">Просадка</span>
@@ -393,6 +377,38 @@ export default function App() {
                 ))}
               </tbody>
             </table>
+          )}
+        </div>
+
+        <div className="panel">
+          <h2>В монетах</h2>
+          {holdings.length === 0 ? (
+            <div className="muted">Нет купленных монет</div>
+          ) : (
+            <div className="table-scroll">
+              <table className="positions-table">
+                <thead>
+                  <tr>
+                    <th>Монета</th>
+                    <th>Количество</th>
+                    <th>Курс</th>
+                    <th>Стоимость (USDT)</th>
+                    <th>Доля</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {holdings.map((h) => (
+                    <tr key={h.asset}>
+                      <td>{h.asset}</td>
+                      <td>{h.amount}</td>
+                      <td>{h.priceUsdt}</td>
+                      <td>{h.valueUsdt}</td>
+                      <td>{h.sharePct}%</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           )}
         </div>
       </section>

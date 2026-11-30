@@ -7,7 +7,9 @@ import { baseAsset } from '../trading/trading-cycle.worker.js';
 export interface Holding {
   asset: string;
   amount: string;
+  priceUsdt: string;
   valueUsdt: string;
+  sharePct: string;
 }
 
 export interface BalanceBreakdown {
@@ -73,6 +75,7 @@ export class DashboardService {
         this.prisma.exchangeAccount.findFirst({ where: { isActive: true } }),
         this.prisma.position.findMany({ where: { status: 'OPEN' }, orderBy: { openedAt: 'desc' } }),
       ]);
+      const balance = Number(account?.balance ?? 0);
       const broker = this.broker;
       const holdings: Holding[] = [];
 
@@ -84,12 +87,15 @@ export class DashboardService {
           const result = prices[index];
           if (result.status !== 'fulfilled') return;
           const amount = Number(position.quantity);
-          const valueUsdt = amount * result.value.lastPrice;
+          const price = result.value.lastPrice;
+          const valueUsdt = amount * price;
           if (valueUsdt > MIN_HOLDING_VALUE_USDT) {
             holdings.push({
               asset: baseAsset(position.symbol),
               amount: formatAmount(amount),
+              priceUsdt: price.toFixed(2),
               valueUsdt: valueUsdt.toFixed(2),
+              sharePct: balance > 0 ? ((valueUsdt / balance) * 100).toFixed(1) : '0.0',
             });
           }
         });
@@ -97,7 +103,6 @@ export class DashboardService {
 
       // Free cash is derived from the equity so that free + holdings = capital, to the cent.
       const holdingsTotal = holdings.reduce((sum, h) => sum + Number(h.valueUsdt), 0);
-      const balance = Number(account?.balance ?? 0);
       const free = Math.max(0, Math.round((balance - holdingsTotal) * 100) / 100);
       return { freeUsdt: free.toFixed(2), holdings };
     } catch {

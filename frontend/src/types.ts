@@ -1,7 +1,9 @@
 export interface Holding {
   asset: string;
   amount: string;
+  priceUsdt: string;
   valueUsdt: string;
+  sharePct: string;
 }
 
 export interface Summary {
