@@ -9,7 +9,8 @@ import { QuantAnalystAgent, normalizeQuantReport, QuantReport } from './quant-an
 import { CandleLike } from './technical.js';
 
 const DEFAULT_RISK_PCT = 1.5;
-const MAX_NOTIONAL_RATIO = 0.95; // leave a 5% buffer for fees
+const MAX_SLOTS = 3;
+const SLOT_BUFFER = 0.998; // 0.2% reserve: 0.1% spot fee + LOT_SIZE rounding
 
 export interface OrchestratorInput {
   accountId: string;
@@ -53,9 +54,13 @@ export function sizePosition(
   const perUnit = Math.abs(entryPrice - stopLoss);
   if (!Number.isFinite(perUnit) || perUnit <= 0) return 0;
   let quantity = (balance * (DEFAULT_RISK_PCT / 100)) / perUnit;
-  if (freeUsdt != null && entryPrice > 0) {
-    const maxQuantity = (freeUsdt * MAX_NOTIONAL_RATIO) / entryPrice;
-    if (quantity > maxQuantity) quantity = maxQuantity;
+
+  const maxSlotNotional = (balance / MAX_SLOTS) * SLOT_BUFFER;
+  const effectiveMaxNotional =
+    freeUsdt != null ? Math.min(maxSlotNotional, freeUsdt * SLOT_BUFFER) : maxSlotNotional;
+
+  if (entryPrice > 0 && quantity * entryPrice > effectiveMaxNotional) {
+    quantity = effectiveMaxNotional / entryPrice;
   }
   return quantity;
 }

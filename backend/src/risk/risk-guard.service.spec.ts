@@ -75,15 +75,21 @@ describe('RiskGuardService.max loss and risk corridor', () => {
     expect(service.computeRequiredMargin(100, 20, 1).toFixed(8)).toBe('2000.00000000');
   });
 
-  it('0.05% risk is below the widened corridor and rejected', () => {
-    const riskPct = service.computeRiskPct(0.5, 1000);
-    expect(riskPct.toFixed(4)).toBe('0.0500');
+  it('0.005% risk is below the corridor and rejected', () => {
+    const riskPct = service.computeRiskPct(0.05, 1000);
+    expect(riskPct.toFixed(4)).toBe('0.0050');
     expect(service.isRiskInCorridor(riskPct)).toBe(false);
   });
 
-  it('0.10% risk sits on the lower bound and is accepted', () => {
-    const riskPct = service.computeRiskPct(1, 1000);
-    expect(riskPct.toFixed(4)).toBe('0.1000');
+  it('0.01% risk sits on the lower bound and is accepted', () => {
+    const riskPct = service.computeRiskPct(0.1, 1000);
+    expect(riskPct.toFixed(4)).toBe('0.0100');
+    expect(service.isRiskInCorridor(riskPct)).toBe(true);
+  });
+
+  it('0.05% risk is inside the corridor and accepted', () => {
+    const riskPct = service.computeRiskPct(0.5, 1000);
+    expect(riskPct.toFixed(4)).toBe('0.0500');
     expect(service.isRiskInCorridor(riskPct)).toBe(true);
   });
 
@@ -116,10 +122,16 @@ describe('RiskGuardService.evaluateRisk (balance 1000, leverage 1)', () => {
   const service = new RiskGuardService({} as unknown as PrismaService);
   const base = { side: 'LONG' as const, entryPrice: 100, quantity: 10, takeProfit: 103 };
 
-  it('rejects a 0.05% trade (below the widened minimum)', () => {
-    // risk = |100 - 99.95| * 10 = 0.5 -> 0.05%
-    const result = service.evaluateRisk({ ...base, stopLoss: 99.95 }, 1000);
+  it('rejects a 0.005% trade (below the minimum)', () => {
+    // risk = |100 - 99.995| * 10 = 0.05 -> 0.005%
+    const result = service.evaluateRisk({ ...base, stopLoss: 99.995 }, 1000);
     expect(result.allowed).toBe(false);
+    expect(result.riskPct?.toFixed(4)).toBe('0.0050');
+  });
+
+  it('accepts a 0.05% trade (inside the widened corridor)', () => {
+    const result = service.evaluateRisk({ ...base, stopLoss: 99.95 }, 1000);
+    expect(result.allowed).toBe(true);
     expect(result.riskPct?.toFixed(4)).toBe('0.0500');
   });
 

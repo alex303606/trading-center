@@ -131,7 +131,7 @@ describe('PortfolioOrchestratorAgent.decide', () => {
     expect(broker.placeOrder).not.toHaveBeenCalled();
   });
 
-  it('places a risk-sized order via BinanceConnector on a LONG decision', async () => {
+  it('places a slot-capped LONG order via BinanceConnector', async () => {
     const { agent, prisma, llm, quant, news, broker, telegram } = makeOrchestrator();
     quant.analyze.mockResolvedValue({ action: 'LONG', entryPrice: 100, stopLoss: 98.5, takeProfit: 103, confidence: 0.8, reasoning: 'breakout' });
     news.hasVeto.mockResolvedValue(false);
@@ -150,7 +150,8 @@ describe('PortfolioOrchestratorAgent.decide', () => {
     expect(order.side).toBe('LONG');
     expect(order.type).toBe('MARKET');
     expect(order.stopLoss).toBe(98.5);
-    expect(order.quantity).toBeCloseTo(10);
+    // risk size (10 units) exceeds the 1/3 slot (332.67 USDT) → capped to ~3.3267 units
+    expect(order.quantity).toBeCloseTo(3.3267, 4);
 
     expect(prisma.position.create).toHaveBeenCalledTimes(1);
     const position = prisma.position.create.mock.calls[0][0].data;
@@ -192,17 +193,31 @@ describe('PortfolioOrchestratorAgent.decide', () => {
   });
 });
 
-describe('sizePosition (auto notional limit)', () => {
-  it('caps the quantity at 95% of free USDT', () => {
-    // 1.5% risk gives 10 units; freeUsdt 500 caps notional at 475 → 4.75 units
-    expect(sizePosition(1000, 100, 98.5, 500)).toBeCloseTo(4.75, 4);
+describe('sizePosition (1/3 slot allocation)', () => {
+  it('caps a single trade at ~1/3 of the capital', () => {
+    const quantity = sizePosition(10_000, 100, 98.5, 10_000);
+    expect(quantity * 100).toBeCloseTo(3326.67, 1);
+    expect(quantity * 100).toBeLessThanOrEqual(10_000 / 3);
   });
 
-  it('keeps the risk-based size when free USDT is plenty', () => {
-    expect(sizePosition(1000, 100, 98.5, 10000)).toBeCloseTo(10, 4);
+  it('respects the smaller of the slot and free cash', () => {
+    // slot is 3326.67, but free cash 500*0.998 = 499 wins
+    const quantity = sizePosition(10_000, 100, 98.5, 500);
+    expect(quantity * 100).toBeCloseTo(499, 1);
   });
 
-  it('ignores the cap when freeUsdt is not provided', () => {
-    expect(sizePosition(1000, 100, 98.5)).toBeCloseTo(10, 4);
+  it('caps by the slot even without freeUsdt', () => {
+    const quantity = sizePosition(10_000, 100, 98.5);
+    expect(quantity * 100).toBeCloseTo(3326.67, 1);
+  });
+
+  it('keeps the risk-based size when it fits the slot', () => {
+    // risk 1.5% with a 5% stop → 30 units → 3000 USDT < 3326.67 slot
+    expect(sizePosition(10_000, 100, 95, 10_000)).toBeCloseTo(30, 4);
+  });
+
+  it('fits three trades into the total balance', () => {
+    const quantity = sizePosition(10_000, 100, 98.5, 10_000);
+    expect(3 * quantity * 100).toBeLessThanOrEqual(10_000);
   });
 });
