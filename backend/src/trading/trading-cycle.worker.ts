@@ -66,6 +66,60 @@ export class TradingCycleWorker {
     await this.runCycle();
   }
 
+  // Every minute: software stop-loss / take-profit and break-even, in case the exchange OCO was rejected.
+  @Cron('0 * * * * *')
+  async monitorOpenPositions(): Promise<void> {
+    const account = await this.prisma.exchangeAccount.findFirst({ where: { isActive: true } });
+    if (!account) return;
+    const open = await this.prisma.position.findMany({
+      where: { status: 'OPEN', exchangeAccountId: account.id },
+    });
+    let closed = 0;
+    for (const position of open) {
+      try {
+        const current = (await this.broker.getTicker24h(position.symbol)).lastPrice;
+        const stop = Number(position.stopLoss);
+        const take = position.takeProfit ? Number(position.takeProfit) : null;
+        const hitStop = current <= stop;
+        const hitTake = take != null && current >= take;
+
+        if (hitStop || hitTake) {
+          const reason: 'STOP_LOSS' | 'TAKE_PROFIT' = hitStop ? 'STOP_LOSS' : 'TAKE_PROFIT';
+          try {
+            await this.broker.cancelOpenOrders(position.symbol);
+          } catch {
+            // best effort: the protective order may already be gone
+          }
+          const order = await this.broker.placeMarketOrder(position.symbol, 'SELL', position.quantity);
+          const fee = order.price * order.quantity * 0.001;
+          await this.closePosition(account.id, position, order.price, fee, reason);
+          closed += 1;
+          continue;
+        }
+
+        const side: TradeSide = position.side === 'BUY' ? 'LONG' : 'SHORT';
+        const newStop = breakevenStop(side, position.entryPrice, position.stopLoss, current);
+        if (newStop) {
+          await this.prisma.position.update({ where: { id: position.id }, data: { stopLoss: newStop } });
+          void this.telegram?.send(
+            `🛡 <b>Стоп-лосс в безубытке</b>\n` +
+              `Пара: <b>${position.symbol}</b>\n` +
+              `Стоп-лосс перенесён на <code>${newStop.toFixed(2)}</code> (покрытие комиссии).`,
+          );
+        }
+      } catch {
+        // one broken symbol must not stop the monitor
+      }
+    }
+    if (closed > 0) {
+      try {
+        await this.reflector.reflectOnClosedTrades();
+      } catch {
+        // reflection is non-fatal
+      }
+    }
+  }
+
   getStatus() {
     return { isRunning: this.isRunning, lastRunAt: this.lastRunAt?.toISOString() ?? null };
   }
@@ -229,16 +283,6 @@ export class TradingCycleWorker {
 
       if (isTimeStop(side, position.entryPrice, position.stopLoss, current, position.openedAt, now)) {
         await this.closePosition(accountId, position, current);
-        continue;
-      }
-      const newStop = breakevenStop(side, position.entryPrice, position.stopLoss, current);
-      if (newStop) {
-        await this.prisma.position.update({ where: { id: position.id }, data: { stopLoss: newStop } });
-        void this.telegram?.send(
-          `🛡 <b>Стоп-лосс в безубытке</b>\n` +
-            `Пара: <b>${position.symbol}</b>\n` +
-            `Стоп-лосс перенесён на <code>${newStop.toFixed(2)}</code> (покрытие комиссии).`,
-        );
       }
     }
   }
@@ -248,6 +292,7 @@ export class TradingCycleWorker {
     position: DbPosition,
     exitPrice: number,
     commission = 0,
+    reason?: 'STOP_LOSS' | 'TAKE_PROFIT',
   ): Promise<void> {
     const long = position.side === 'BUY';
     const qty = Number(position.quantity);
@@ -279,9 +324,22 @@ export class TradingCycleWorker {
     });
 
     const account = await this.prisma.exchangeAccount.findUnique({ where: { id: accountId } });
-    const balance = account?.balance?.toString() ?? '—';
+    if (account) {
+      await this.prisma.exchangeAccount.update({
+        where: { id: accountId },
+        data: { balance: new Prisma.Decimal(account.balance).plus(pnl.toFixed(8)) },
+      });
+    }
+    const balance = account ? (Number(account.balance) + pnl).toFixed(2) : '—';
+
+    const headline =
+      reason === 'STOP_LOSS'
+        ? '🛑 <b>Стоп-лосс сработал</b>'
+        : reason === 'TAKE_PROFIT'
+          ? '🎯 <b>Тейк-профит достигнут</b>'
+          : `${pnl >= 0 ? '🟢' : '🔴'} <b>Сделка закрыта</b>`;
     void this.telegram?.send(
-      `${pnl >= 0 ? '🟢' : '🔴'} <b>Сделка закрыта</b>\n` +
+      `${headline}\n` +
         `Пара: <b>${position.symbol}</b>\n` +
         `Результат: <b>${pnl >= 0 ? '+' : ''}${pnl.toFixed(2)}</b> USDT (${pnlPct.toFixed(2)}%)\n` +
         `Баланс: <code>${balance}</code> USDT`,

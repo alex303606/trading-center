@@ -61,6 +61,10 @@ export class BinanceConnector implements IBrokerConnector {
     this.client = client ?? buildSpotClient();
   }
 
+  private baseAsset(symbol: string): string {
+    return symbol.endsWith('USDT') ? symbol.slice(0, -4) : symbol;
+  }
+
   async getSymbolFilters(symbol: string): Promise<SymbolFilters> {
     const cached = this.filtersCache.get(symbol);
     const now = Date.now();
@@ -167,6 +171,20 @@ export class BinanceConnector implements IBrokerConnector {
       ...(input.type === 'LIMIT' ? { price: roundToStep(input.entryPrice, filters.tickSize) } : {}),
     } as never);
 
+    // A spot MARKET BUY keeps its 0.1% fee in the bought coin, so the sellable
+    // balance is smaller than the sized amount. Use the actual free balance.
+    let quantity = Number(roundToStep(input.quantity, filters.stepSize));
+    if (input.type === 'MARKET') {
+      try {
+        const balances = await this.getBalance(this.baseAsset(input.symbol));
+        if (balances.length > 0) {
+          quantity = Number(roundToStep(balances[0].free, filters.stepSize));
+        }
+      } catch {
+        // keep the sized quantity
+      }
+    }
+
     // Attach a protective OCO (stop-loss + take-profit) on the exchange side.
     // Best effort: the entry is already live, a failure is reported, not thrown.
     let ocoPlaced = false;
@@ -176,7 +194,7 @@ export class BinanceConnector implements IBrokerConnector {
         await this.placeOcoOrder({
           symbol: input.symbol,
           side: input.side,
-          quantity: input.quantity,
+          quantity,
           stopLoss: input.stopLoss,
           takeProfit: input.takeProfit,
         });
@@ -190,6 +208,7 @@ export class BinanceConnector implements IBrokerConnector {
       orderId: String(order.orderId),
       symbol: order.symbol,
       status: order.status ?? 'NEW',
+      quantity,
       ocoPlaced,
       ocoError,
     };
@@ -206,9 +225,11 @@ export class BinanceConnector implements IBrokerConnector {
     const quantity = roundToStep(input.quantity, filters.stepSize);
     const stopLoss = roundToStep(input.stopLoss, filters.tickSize);
     const takeProfit = roundToStep(input.takeProfit, filters.tickSize);
+    // SELL stop-limit must sit strictly below its trigger, else Binance rejects it.
+    const stopLimitPrice = roundToStep(new Prisma.Decimal(input.stopLoss).times(0.998), filters.tickSize);
     const options =
       input.side === 'LONG'
-        ? { abovePrice: takeProfit, belowStopPrice: stopLoss, belowPrice: stopLoss }
+        ? { abovePrice: takeProfit, belowStopPrice: stopLoss, belowPrice: stopLimitPrice }
         : { aboveStopPrice: stopLoss, abovePrice: stopLoss, belowPrice: takeProfit };
 
     return this.client.newOco(input.symbol, side, quantity as never, aboveType, belowType, options as never);

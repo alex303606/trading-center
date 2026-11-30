@@ -27,6 +27,8 @@ const makeWorker = () => {
     getOpenPositions: vi.fn(),
     getRecentTrades: vi.fn(),
     getTicker24h: vi.fn(),
+    cancelOpenOrders: vi.fn().mockResolvedValue(1),
+    placeMarketOrder: vi.fn(),
   };
   const newsService = { syncNews: vi.fn() };
   const newsAgent = { analyzePending: vi.fn() };
@@ -256,7 +258,6 @@ describe('TradingCycleWorker.runCycle', () => {
   it('moves the stop to breakeven and notifies at +1.5R', async () => {
     const { worker, prisma, broker, telegram } = makeWorker();
     prisma.exchangeAccount.findFirst.mockResolvedValue(account);
-    prisma.riskState.findUnique.mockResolvedValue(null);
     const position = {
       id: 'p1',
       symbol: 'BTCUSDT',
@@ -268,17 +269,64 @@ describe('TradingCycleWorker.runCycle', () => {
       openedAt: new Date(),
     };
     prisma.position.findMany.mockResolvedValue([position]);
-    broker.getBalance.mockResolvedValue([
-      { asset: 'USDT', free: '1000', locked: '0' },
-      { asset: 'BTC', free: '1', locked: '0' },
-    ]);
-    broker.getCandles.mockResolvedValue([{ open: 102, high: 102.5, low: 101.5, close: 102, volume: 1 }]);
+    broker.getTicker24h.mockResolvedValue({ symbol: 'BTCUSDT', quoteVolume: 0, lastPrice: 102 });
 
-    await worker.runCycle('BTCUSDT');
+    await worker.monitorOpenPositions();
 
     expect(prisma.position.update).toHaveBeenCalledWith(
       expect.objectContaining({ where: { id: 'p1' } }),
     );
     expect(telegram.send).toHaveBeenCalledWith(expect.stringContaining('безубытк'));
+  });
+
+  it('closes at STOP_LOSS via the 1-minute monitor', async () => {
+    const { worker, prisma, broker, telegram, reflector } = makeWorker();
+    prisma.exchangeAccount.findFirst.mockResolvedValue(account);
+    const position = {
+      id: 'p1',
+      symbol: 'BTCUSDT',
+      side: 'BUY',
+      quantity: new Prisma.Decimal(1),
+      entryPrice: new Prisma.Decimal(100),
+      stopLoss: new Prisma.Decimal(99),
+      takeProfit: new Prisma.Decimal(110),
+      openedAt: new Date(),
+    };
+    prisma.position.findMany.mockResolvedValue([position]);
+    broker.getTicker24h.mockResolvedValue({ symbol: 'BTCUSDT', quoteVolume: 0, lastPrice: 98 });
+    broker.placeMarketOrder.mockResolvedValue({ orderId: '9', price: 98, quantity: 1 });
+
+    await worker.monitorOpenPositions();
+
+    expect(broker.cancelOpenOrders).toHaveBeenCalledWith('BTCUSDT');
+    expect(broker.placeMarketOrder).toHaveBeenCalledWith('BTCUSDT', 'SELL', position.quantity);
+    expect(prisma.position.update.mock.calls[0][0].data.status).toBe('CLOSED');
+    expect(prisma.trade.create).toHaveBeenCalled();
+    expect(telegram.send).toHaveBeenCalledWith(expect.stringContaining('Стоп-лосс сработал'));
+    expect(reflector.reflectOnClosedTrades).toHaveBeenCalled();
+  });
+
+  it('closes at TAKE_PROFIT via the 1-minute monitor', async () => {
+    const { worker, prisma, broker, telegram } = makeWorker();
+    prisma.exchangeAccount.findFirst.mockResolvedValue(account);
+    const position = {
+      id: 'p1',
+      symbol: 'BTCUSDT',
+      side: 'BUY',
+      quantity: new Prisma.Decimal(1),
+      entryPrice: new Prisma.Decimal(100),
+      stopLoss: new Prisma.Decimal(99),
+      takeProfit: new Prisma.Decimal(110),
+      openedAt: new Date(),
+    };
+    prisma.position.findMany.mockResolvedValue([position]);
+    broker.getTicker24h.mockResolvedValue({ symbol: 'BTCUSDT', quoteVolume: 0, lastPrice: 111 });
+    broker.placeMarketOrder.mockResolvedValue({ orderId: '10', price: 111, quantity: 1 });
+
+    await worker.monitorOpenPositions();
+
+    expect(broker.placeMarketOrder).toHaveBeenCalled();
+    expect(prisma.trade.create).toHaveBeenCalled();
+    expect(telegram.send).toHaveBeenCalledWith(expect.stringContaining('Тейк-профит достигнут'));
   });
 });

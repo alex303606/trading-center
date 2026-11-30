@@ -345,7 +345,44 @@ describe('BinanceConnector rounds order values to exchange filters', () => {
       1.234,
       'LIMIT_MAKER',
       'STOP_LOSS_LIMIT',
-      { abovePrice: 103.33, belowStopPrice: 99.99, belowPrice: 99.99 },
+      { abovePrice: 103.33, belowStopPrice: 99.99, belowPrice: 99.79 },
+    );
+  });
+});
+
+describe('BinanceConnector.placeOrder actual post-fee quantity', () => {
+  it('places the OCO on the actual free balance after a MARKET BUY', async () => {
+    const newOrder = vi.fn().mockResolvedValue({ orderId: 1, symbol: 'BTCUSDT', status: 'FILLED' });
+    const newOco = vi.fn().mockResolvedValue({ orderListId: 7 });
+    const accountInformation = vi
+      .fn()
+      .mockResolvedValue({ balances: [{ asset: 'BTC', free: '0.998', locked: '0' }] });
+    const client = { newOrder, newOco, accountInformation } as unknown as Spot;
+    const connector = makeConnector(
+      { preTradeCheck: vi.fn().mockResolvedValue({ allowed: true }) },
+      client,
+    );
+
+    const order = await connector.placeOrder({
+      accountId: 'acc1',
+      symbol: 'BTCUSDT',
+      side: 'LONG',
+      type: 'MARKET',
+      quantity: 1,
+      entryPrice: 100,
+      stopLoss: 99,
+      takeProfit: 103,
+    });
+
+    // 0.1% fee was taken from the bought coin → the sellable balance is 0.998
+    expect(order.quantity).toBeCloseTo(0.998, 3);
+    expect(newOco).toHaveBeenCalledWith(
+      'BTCUSDT',
+      'SELL',
+      0.998,
+      'LIMIT_MAKER',
+      'STOP_LOSS_LIMIT',
+      expect.anything(),
     );
   });
 });

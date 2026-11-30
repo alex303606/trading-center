@@ -185,15 +185,17 @@ button.secondary:hover:not(:disabled) {
 }
 
 button.sell-now {
-  background: transparent;
-  border: 1px solid var(--red);
-  color: #fca5a5;
-  padding: 4px 10px;
-  font-size: 12px;
+  background: var(--red);
+  border: none;
+  color: white;
+  padding: 8px 14px;
+  border-radius: 8px;
+  cursor: pointer;
+  font-size: 13px;
 }
 
 button.sell-now:hover:not(:disabled) {
-  background: rgba(239, 68, 68, 0.12);
+  opacity: 0.85;
 }
 
 .chart {

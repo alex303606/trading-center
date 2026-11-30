@@ -119,7 +119,7 @@ export class PortfolioOrchestratorAgent {
         input.freeUsdt,
       );
       try {
-        await this.broker.placeOrder({
+        const order = await this.broker.placeOrder({
           accountId: input.accountId,
           symbol: input.symbol,
           side: decision.action,
@@ -130,12 +130,13 @@ export class PortfolioOrchestratorAgent {
           takeProfit: decision.takeProfit,
         });
         orderPlaced = true;
+        const actualQuantity = order.quantity ?? quantity;
         await this.prisma.position.create({
           data: {
             exchangeAccountId: input.accountId,
             symbol: input.symbol,
             side: decision.action === 'LONG' ? 'BUY' : 'SELL',
-            quantity,
+            quantity: actualQuantity,
             entryPrice: decision.entryPrice,
             stopLoss: decision.stopLoss,
             takeProfit: decision.takeProfit,
@@ -148,7 +149,7 @@ export class PortfolioOrchestratorAgent {
         void this.telegram?.send(
           `🟢 <b>Открыта позиция LONG</b>\n` +
             `Пара: <b>${input.symbol}</b>\n` +
-            `Сумма входа: <b>${(quantity * decision.entryPrice).toFixed(2)}</b> USDT\n` +
+            `Сумма входа: <b>${(actualQuantity * decision.entryPrice).toFixed(2)}</b> USDT\n` +
             `Цена входа: <code>${decision.entryPrice}</code>\n` +
             `Стоп-лосс: <code>${decision.stopLoss}</code>\n` +
             `Тейк-профит: <code>${decision.takeProfit}</code>\n` +

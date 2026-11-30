@@ -39,6 +39,7 @@ export interface BrokerOrder {
   orderId: string;
   symbol: string;
   status: string;
+  quantity: number;
   ocoPlaced?: boolean;
   ocoError?: string | null;
 }
