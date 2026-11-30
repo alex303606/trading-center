@@ -2,8 +2,6 @@ import { Module } from '@nestjs/common';
 import { createObserveModule } from '@nestjs/observe';
 import { ScheduleModule } from '@nestjs/schedule';
 import { AgentsModule } from './agents/agents.module.js';
-import { AppController } from './app.controller.js';
-import { AppService } from './app.service.js';
 import { BacktestingModule } from './backtest/backtesting.module.js';
 import { BrokerModule } from './broker/broker.module.js';
 import { DashboardModule } from './dashboard/dashboard.module.js';
@@ -36,7 +34,5 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
     TradingModule,
     DashboardModule,
   ],
-  controllers: [AppController],
-  providers: [AppService],
 })
 export class AppModule {}

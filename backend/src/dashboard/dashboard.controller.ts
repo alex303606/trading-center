@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, NotFoundException, Optional, Param, Post, Query } from '@nestjs/common';
+import { Body, Controller, Delete, Get, NotFoundException, Optional, Param, Post, Query, UseGuards } from '@nestjs/common';
 import { Criticality, RiskIncidentType } from '@prisma/client';
 import { BacktestingEngine } from '../backtest/backtesting.engine.js';
 import type { BacktestParams } from '../backtest/backtesting.engine.js';
@@ -7,6 +7,7 @@ import { TelegramNotificationService } from '../notifications/telegram-notificat
 import { computeDailyLoss } from '../risk/risk-guard.service.js';
 import { MarketScreenerService } from '../trading/market-screener.service.js';
 import { MAX_OPEN_POSITIONS, TradingCycleWorker } from '../trading/trading-cycle.worker.js';
+import { AdminGuard } from './admin.guard.js';
 import { DashboardService } from './dashboard.service.js';
 
 @Controller('api/dashboard')
@@ -100,6 +101,7 @@ export class DashboardController {
     return { positions, trades };
   }
 
+  @UseGuards(AdminGuard)
   @Post('positions/:id/close')
   async closePosition(@Param('id') id: string) {
     return this.dashboardService.closePositionManually(id);
@@ -130,28 +132,33 @@ export class DashboardController {
     });
   }
 
+  @UseGuards(AdminGuard)
   @Post('backtests/run')
   async runBacktest(@Body() body: BacktestParams) {
     return this.backtestEngine.run(body);
   }
 
+  @UseGuards(AdminGuard)
   @Post('telegram/test')
   async testTelegram() {
     await this.telegram?.send('✅ Связь с Центром управления трейдингом установлена');
     return { ok: true };
   }
 
+  @UseGuards(AdminGuard)
   @Delete('backtests')
   async clearBacktests() {
     const result = await this.prisma.backtestRun.deleteMany({});
     return { deleted: result.count };
   }
 
+  @UseGuards(AdminGuard)
   @Post('cycle/trigger')
   async triggerCycle(@Body() body: { symbol?: string }) {
     return this.worker.runCycle(body.symbol ?? 'BTCUSDT');
   }
 
+  @UseGuards(AdminGuard)
   @Post('kill-switch/reset')
   async resetKillSwitch() {
     const account = await this.prisma.exchangeAccount.findFirst({ where: { isActive: true } });

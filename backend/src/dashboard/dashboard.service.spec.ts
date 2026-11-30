@@ -188,7 +188,7 @@ const makeCloseService = (position: object | null) => {
   const prisma = {
     position: {
       findFirst: vi.fn().mockResolvedValue(position),
-      update: vi.fn().mockResolvedValue({}),
+      updateMany: vi.fn().mockResolvedValue({ count: 1 }),
     },
     trade: { create: vi.fn().mockResolvedValue({}) },
     exchangeAccount: {
@@ -221,9 +221,9 @@ describe('DashboardService.closePositionManually', () => {
     // gross 20, fees 0.2 + 0.22 → 19.58
     expect(result.realizedPnl).toBeCloseTo(19.58, 2);
 
-    expect(prisma.position.update).toHaveBeenCalledWith(
+    expect(prisma.position.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { id: 'p1' },
+        where: { id: 'p1', status: 'OPEN' },
         data: expect.objectContaining({ status: 'CLOSED' }),
       }),
     );

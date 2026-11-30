@@ -183,10 +183,13 @@ export class DashboardService {
     const pnlPct = entry > 0 && quantity > 0 ? (realizedPnl / (entry * quantity)) * 100 : 0;
     const closedAt = new Date();
 
-    await this.prisma.position.update({
-      where: { id: position.id },
+    const closed = await this.prisma.position.updateMany({
+      where: { id: position.id, status: 'OPEN' },
       data: { status: 'CLOSED', closedAt },
     });
+    if (closed.count === 0) {
+      throw new BadRequestException('Позиция уже закрыта');
+    }
     await this.prisma.trade.create({
       data: {
         exchangeAccountId: position.exchangeAccountId,

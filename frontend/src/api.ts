@@ -11,6 +11,7 @@ import type {
 } from './types';
 
 const BASE = `${import.meta.env.VITE_API_URL ?? ''}/api/dashboard`;
+const ADMIN_TOKEN = import.meta.env.VITE_ADMIN_TOKEN as string | undefined;
 
 async function get<T>(path: string): Promise<T> {
   const res = await fetch(`${BASE}${path}`);
@@ -29,7 +30,10 @@ export const fetchLessons = () => get<Lesson[]>('/lessons');
 async function post(path: string, body?: unknown): Promise<unknown> {
   const res = await fetch(`${BASE}${path}`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: {
+      'Content-Type': 'application/json',
+      ...(ADMIN_TOKEN ? { 'X-Admin-Token': ADMIN_TOKEN } : {}),
+    },
     body: body ? JSON.stringify(body) : undefined,
   });
   if (!res.ok) throw new Error(`API ${res.status} ${res.statusText}`);
@@ -37,7 +41,10 @@ async function post(path: string, body?: unknown): Promise<unknown> {
 }
 
 async function del(path: string): Promise<unknown> {
-  const res = await fetch(`${BASE}${path}`, { method: 'DELETE' });
+  const res = await fetch(`${BASE}${path}`, {
+    method: 'DELETE',
+    headers: ADMIN_TOKEN ? { 'X-Admin-Token': ADMIN_TOKEN } : undefined,
+  });
   if (!res.ok) throw new Error(`API ${res.status} ${res.statusText}`);
   return res.json();
 }

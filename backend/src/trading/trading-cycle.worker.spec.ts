@@ -18,7 +18,7 @@ const makeWorker = () => {
     exchangeAccount: { findFirst: vi.fn(), findUnique: vi.fn(), update: vi.fn() },
     riskState: { findUnique: vi.fn() },
     equitySnapshot: { create: vi.fn() },
-    position: { findMany: vi.fn(), update: vi.fn() },
+    position: { findMany: vi.fn(), update: vi.fn(), updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
     trade: { create: vi.fn() },
   };
   const broker = {
@@ -313,7 +313,7 @@ describe('TradingCycleWorker.runCycle', () => {
     await worker.monitorOpenPositions();
 
     expect(broker.safeSellPosition).toHaveBeenCalledWith('BTCUSDT', 1);
-    expect(prisma.position.update.mock.calls[0][0].data.status).toBe('CLOSED');
+    expect(prisma.position.updateMany.mock.calls[0][0].data.status).toBe('CLOSED');
     expect(prisma.trade.create).toHaveBeenCalled();
     expect(telegram.send).toHaveBeenCalledWith(expect.stringContaining('Стоп-лосс сработал'));
     expect(reflector.reflectOnClosedTrades).toHaveBeenCalled();

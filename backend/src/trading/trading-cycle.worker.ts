@@ -309,10 +309,13 @@ export class TradingCycleWorker {
     const pnl = gross - commission;
     const pnlPct = entry > 0 && qty > 0 ? (pnl / (entry * qty)) * 100 : 0;
     const closedAt = new Date();
-    await this.prisma.position.update({
-      where: { id: position.id },
+    const closed = await this.prisma.position.updateMany({
+      where: { id: position.id, status: 'OPEN' },
       data: { status: 'CLOSED', closedAt },
     });
+    if (closed.count === 0) {
+      return; // another path already closed it — no double trade
+    }
     await this.prisma.trade.create({
       data: {
         exchangeAccountId: accountId,
