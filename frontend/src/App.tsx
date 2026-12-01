@@ -325,13 +325,13 @@ export default function App() {
         </div>
       </section>
 
-      <section style={{display: 'grid', gridTemplateColumns: '2fr 1.2fr', gap: 24}}>
-        <div className="panel" style={{gridColumn: '1 / 2'}}>
+      <div className="equity-assets-grid">
+        <section className="card">
           <h2>Кривая капитала</h2>
           <EquityChart points={equity} />
-        </div>
+        </section>
 
-        <div className="panel" style={{gridColumn: '2 / 3'}}>
+        <section className="card">
           <h2>В монетах</h2>
           {holdings.length === 0 ? (
             <div className="muted">Нет купленных монет</div>
@@ -364,9 +364,10 @@ export default function App() {
               </table>
             </div>
           )}
-        </div>
+        </section>
+      </div>
 
-        <div className="panel wide" style={{gridColumn: '1 / 3'}}>
+      <section className="panel wide">
           <h2>Открытые позиции</h2>
           {positions.length === 0 ? (
             <div className="muted">Нет открытых позиций</div>
@@ -450,7 +451,6 @@ export default function App() {
               </tbody>
             </table>
           )}
-        </div>
       </section>
 
       <section className="panel">
