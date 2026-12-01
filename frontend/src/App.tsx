@@ -24,6 +24,7 @@ import type {
   Summary,
   Trade,
 } from './types';
+import { CoinIcon } from './components/CoinIcon';
 
 const fmt = (value: string | number | null | undefined, digits = 2): string => {
   const n = Number(value ?? 0);
@@ -324,8 +325,48 @@ export default function App() {
         </div>
       </section>
 
-      <section className="grid">
-        <div className="panel wide">
+      <section style={{display: 'grid', gridTemplateColumns: '2fr 1.2fr', gap: 24}}>
+        <div className="panel" style={{gridColumn: '1 / 2'}}>
+          <h2>Кривая капитала</h2>
+          <EquityChart points={equity} />
+        </div>
+
+        <div className="panel" style={{gridColumn: '2 / 3'}}>
+          <h2>В монетах</h2>
+          {holdings.length === 0 ? (
+            <div className="muted">Нет купленных монет</div>
+          ) : (
+            <div className="table-scroll">
+              <table className="positions-table">
+                <thead>
+                  <tr>
+                    <th>Монета</th>
+                    <th>Количество</th>
+                    <th>Курс</th>
+                    <th>Стоимость (USDT)</th>
+                    <th>Доля</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {holdings.map((h) => (
+                    <tr key={h.asset}>
+                      <td className="symbol-cell">
+                        <CoinIcon symbol={h.asset} />
+                        {h.asset}
+                      </td>
+                      <td>{h.amount}</td>
+                      <td>{h.priceUsdt}</td>
+                      <td>{h.valueUsdt}</td>
+                      <td>{h.sharePct}%</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+
+        <div className="panel wide" style={{gridColumn: '1 / 3'}}>
           <h2>Открытые позиции</h2>
           {positions.length === 0 ? (
             <div className="muted">Нет открытых позиций</div>
@@ -348,7 +389,10 @@ export default function App() {
                 <tbody>
                   {positions.map((p) => (
                     <tr key={p.id}>
-                      <td>{p.symbol}</td>
+                      <td className="symbol-cell">
+                        <CoinIcon symbol={p.symbol} />
+                        {p.symbol}
+                      </td>
                       <td className={p.side === 'BUY' ? 'long' : 'short'}>
                         {SIDE_LABELS[p.side] ?? p.side}
                       </td>
@@ -393,7 +437,10 @@ export default function App() {
               <tbody>
                 {trades.map((t) => (
                   <tr key={t.id}>
-                    <td>{t.symbol}</td>
+                    <td className="symbol-cell">
+                      <CoinIcon symbol={t.symbol} />
+                      {t.symbol}
+                    </td>
                     <td className={t.side === 'BUY' ? 'long' : 'short'}>{SIDE_LABELS[t.side] ?? t.side}</td>
                     <td className={Number(t.netProfit) >= 0 ? 'pos' : 'neg'}>{fmt(t.netProfit)}</td>
                     <td className={Number(t.pnlPct) >= 0 ? 'pos' : 'neg'}>{fmt(t.pnlPct)}%</td>
@@ -402,43 +449,6 @@ export default function App() {
                 ))}
               </tbody>
             </table>
-          )}
-        </div>
-
-        <div className="panel">
-          <h2>Кривая капитала</h2>
-          <EquityChart points={equity} />
-        </div>
-
-        <div className="panel">
-          <h2>В монетах</h2>
-          {holdings.length === 0 ? (
-            <div className="muted">Нет купленных монет</div>
-          ) : (
-            <div className="table-scroll">
-              <table className="positions-table">
-                <thead>
-                  <tr>
-                    <th>Монета</th>
-                    <th>Количество</th>
-                    <th>Курс</th>
-                    <th>Стоимость (USDT)</th>
-                    <th>Доля</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {holdings.map((h) => (
-                    <tr key={h.asset}>
-                      <td>{h.asset}</td>
-                      <td>{h.amount}</td>
-                      <td>{h.priceUsdt}</td>
-                      <td>{h.valueUsdt}</td>
-                      <td>{h.sharePct}%</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
           )}
         </div>
       </section>
@@ -493,11 +503,14 @@ export default function App() {
       <section className="panel">
         <h2>Тесты стратегий</h2>
         <div className="strategy-form">
-          <select value={form.symbol} onChange={(e) => setForm({ ...form, symbol: e.target.value })}>
-            {['BTCUSDT', 'ETHUSDT', 'BNBUSDT', 'SOLUSDT', 'XRPUSDT', 'AVAXUSDT', 'SUIUSDT', 'LINKUSDT', 'DOGEUSDT', 'ADAUSDT'].map((s) => (
-              <option key={s} value={s}>{s}</option>
-            ))}
-          </select>
+          <div className="select-coin-wrapper" style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+            <CoinIcon symbol={form.symbol} size={22} />
+            <select value={form.symbol} onChange={(e) => setForm({ ...form, symbol: e.target.value })}>
+              {['BTCUSDT', 'ETHUSDT', 'BNBUSDT', 'SOLUSDT', 'XRPUSDT', 'AVAXUSDT', 'SUIUSDT', 'LINKUSDT', 'DOGEUSDT', 'ADAUSDT'].map((s) => (
+                <option key={s} value={s}>{s}</option>
+              ))}
+            </select>
+          </div>
           <select value={form.interval} onChange={(e) => setForm({ ...form, interval: e.target.value })}>
             {['15m', '1h', '4h'].map((i) => (
               <option key={i} value={i}>{i}</option>
@@ -555,7 +568,10 @@ export default function App() {
             <tbody>
               {sortedBacktests.map((b) => (
                 <tr key={b.id}>
-                  <td>{b.symbol}</td>
+                  <td className="symbol-cell">
+                    <CoinIcon symbol={b.symbol} />
+                    {b.symbol}
+                  </td>
                   <td>{b.tradeCount}</td>
                   <td>{b.winRate != null ? `${fmt(b.winRate * 100, 1)}%` : '—'}</td>
                   <td>{b.results?.profitFactor != null ? fmt(b.results.profitFactor, 2) : '—'}</td>
