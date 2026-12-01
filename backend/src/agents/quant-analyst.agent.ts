@@ -5,6 +5,8 @@ import { CandleLike, computeAdx, computeAtr, computeEma, computeRsi } from './te
 export type TradeAction = 'LONG' | 'SHORT' | 'HOLD';
 
 export const MIN_ADX = 22;
+/** Spot LONG: a realistic 1h target never sits above +6% from the entry. */
+export const MAX_TAKE_PROFIT_PCT = 0.06;
 
 export interface QuantReport {
   action: TradeAction;
@@ -25,7 +27,7 @@ export interface MarketRegime {
 const QUANT_SYSTEM =
   'You are a quantitative trading analyst. Given 1h OHLCV candles and technical metrics ' +
   '(with a 4h trend regime for confirmation), find a trade setup. For a LONG: base stopLoss on entryPrice - 1.5 * ATR14 and ' +
-  'takeProfit no closer than entryPrice + 4.0 * ATR14 (so the net R:R after fees stays above 2.5). ' +
+  'target takeProfit within 2.5-3.5 * ATR14 (R:R 2.5-3.2), never multi-week moves and never above entryPrice * 1.06 (+6%). ' +
   'Respond with JSON only: ' +
   '{"action":"LONG"|"SHORT"|"HOLD","entryPrice":number,"stopLoss":number,"takeProfit":number,"confidence":number,"reasoning":string}. ' +
   'The "reasoning" field MUST be written in Russian, concise and clear.';
@@ -35,11 +37,16 @@ export function normalizeQuantReport(raw: unknown): QuantReport {
   const action: TradeAction = r.action === 'LONG' || r.action === 'SHORT' ? r.action : 'HOLD';
   const num = (value: unknown, fallback = 0): number =>
     typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+  const entryPrice = num(r.entryPrice);
+  let takeProfit = num(r.takeProfit);
+  if (action === 'LONG' && entryPrice > 0 && takeProfit > entryPrice * (1 + MAX_TAKE_PROFIT_PCT)) {
+    takeProfit = entryPrice * (1 + MAX_TAKE_PROFIT_PCT);
+  }
   return {
     action,
-    entryPrice: num(r.entryPrice),
+    entryPrice,
     stopLoss: num(r.stopLoss),
-    takeProfit: num(r.takeProfit),
+    takeProfit,
     confidence: Math.min(1, Math.max(0, num(r.confidence, 0))),
     reasoning: typeof r.reasoning === 'string' ? r.reasoning : '',
   };

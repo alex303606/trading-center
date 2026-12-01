@@ -191,6 +191,22 @@ describe('PortfolioOrchestratorAgent.decide', () => {
     expect(decision.orderError).toContain('order rejected by risk guard');
     expect(prisma.agentDecisionLog.create).toHaveBeenCalled();
   });
+
+  it('clamps an over-ambitious take-profit to +6%', async () => {
+    const { agent, prisma, llm, quant, news, broker } = makeOrchestrator();
+    quant.analyze.mockResolvedValue({ action: 'LONG', entryPrice: 100, stopLoss: 98.5, takeProfit: 122, confidence: 0.8, reasoning: 'moon' });
+    news.hasVeto.mockResolvedValue(false);
+    prisma.position.findFirst.mockResolvedValue(null);
+    prisma.exchangeAccount.findUnique.mockResolvedValue({ balance: new Prisma.Decimal(1000) });
+    llm.completeJson.mockResolvedValue({ action: 'LONG', entryPrice: 100, stopLoss: 98.5, takeProfit: 122, confidence: 0.8, reasoning: 'moon' });
+    broker.placeOrder.mockResolvedValue({ orderId: '1', symbol: 'BTCUSDT', status: 'FILLED' });
+
+    await agent.decide({ accountId: 'acc1', symbol: 'BTCUSDT', candles: CANDLES });
+
+    const order = broker.placeOrder.mock.calls[0][0];
+    expect(order.takeProfit).toBeCloseTo(106, 6);
+    expect(prisma.position.create.mock.calls[0][0].data.takeProfit).toBeCloseTo(106, 6);
+  });
 });
 
 describe('sizePosition (1/3 slot allocation)', () => {

@@ -24,6 +24,26 @@ describe('normalizeQuantReport', () => {
     expect(report.entryPrice).toBe(0);
     expect(report.stopLoss).toBe(0);
   });
+
+  it('clamps a LONG take-profit above +6% from the entry', () => {
+    const report = normalizeQuantReport({
+      action: 'LONG',
+      entryPrice: 100,
+      stopLoss: 98.5,
+      takeProfit: 122,
+    });
+    expect(report.takeProfit).toBeCloseTo(106, 6);
+  });
+
+  it('leaves a realistic take-profit untouched', () => {
+    const report = normalizeQuantReport({
+      action: 'LONG',
+      entryPrice: 100,
+      stopLoss: 98.5,
+      takeProfit: 104,
+    });
+    expect(report.takeProfit).toBe(104);
+  });
 });
 
 describe('technical indicators', () => {
