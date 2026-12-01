@@ -5,7 +5,7 @@ import { PrismaService } from '../database/prisma.service.js';
 import { TelegramNotificationService } from '../notifications/telegram-notification.service.js';
 import { LlmClient } from './llm.client.js';
 import { NewsSentimentAgent } from './news-sentiment.agent.js';
-import { QuantAnalystAgent, normalizeQuantReport, QuantReport } from './quant-analyst.agent.js';
+import { applyRsiFilter, QuantAnalystAgent, normalizeQuantReport, QuantReport } from './quant-analyst.agent.js';
 import { CandleLike } from './technical.js';
 
 const DEFAULT_RISK_PCT = 1.5;
@@ -107,7 +107,8 @@ export class PortfolioOrchestratorAgent {
         }),
       },
     ]);
-    const decision = enforceSpotOnly(normalizeQuantReport(raw));
+    let decision = enforceSpotOnly(normalizeQuantReport(raw));
+    decision = applyRsiFilter(decision, quantReport.rsi14 ?? 0);
 
     let orderPlaced = false;
     let orderError: string | null = null;

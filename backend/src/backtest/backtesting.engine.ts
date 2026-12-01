@@ -3,8 +3,8 @@ import { Prisma } from '@prisma/client';
 import { BinanceConnector } from '../broker/binance.connector.js';
 import { PrismaService } from '../database/prisma.service.js';
 import { breakevenStop, RiskGuardService } from '../risk/risk-guard.service.js';
-import { adxSeries, atrSeries, CandleLike, emaSeries } from '../agents/technical.js';
-import { MAX_TAKE_PROFIT_PCT } from '../agents/quant-analyst.agent.js';
+import { adxSeries, atrSeries, CandleLike, emaSeries, rsiSeries } from '../agents/technical.js';
+import { MAX_TAKE_PROFIT_PCT, RSI_OVERBOUGHT } from '../agents/quant-analyst.agent.js';
 
 const FEE_PER_SIDE = 0.001; // 0.1% taker fee per side
 const SLIPPAGE = 0.0005; // 0.05% slippage
@@ -105,6 +105,7 @@ export function runBacktest(
   const emaSlow = emaSeries(closes, params.emaSlow);
   const atr = atrSeries(candles, 14);
   const adx = adxSeries(candles, 14);
+  const rsi = rsiSeries(closes, 14);
   const startIndex = Math.max(params.emaFast, params.emaSlow, 15);
 
   let currentDay = dayOf(candles[0]?.openTime);
@@ -176,7 +177,7 @@ export function runBacktest(
       const side: 'LONG' | 'SHORT' | null =
         emaFast[i] > emaSlow[i] ? 'LONG' : emaFast[i] < emaSlow[i] ? 'SHORT' : null;
 
-      if (side && adx[i] > params.minAdx && atr[i] > 0) {
+      if (side && adx[i] > params.minAdx && atr[i] > 0 && rsi[i] <= RSI_OVERBOUGHT) {
         const entry = side === 'LONG' ? candle.close * (1 + SLIPPAGE) : candle.close * (1 - SLIPPAGE);
         const stop = side === 'LONG' ? entry - params.stopAtr * atr[i] : entry + params.stopAtr * atr[i];
         const rawTake = side === 'LONG' ? entry + params.takeAtr * atr[i] : entry - params.takeAtr * atr[i];

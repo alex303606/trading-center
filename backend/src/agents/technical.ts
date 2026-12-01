@@ -24,8 +24,10 @@ export function computeEma(values: number[], period: number): number {
   return series[series.length - 1];
 }
 
-export function computeRsi(values: number[], period = 14): number {
-  if (values.length < period + 1) return 50;
+export function rsiSeries(values: number[], period = 14): number[] {
+  const n = values.length;
+  const out: number[] = Array.from({ length: n }, () => 50);
+  if (n < period + 1) return out;
   let gain = 0;
   let loss = 0;
   for (let i = 1; i <= period; i++) {
@@ -35,16 +37,21 @@ export function computeRsi(values: number[], period = 14): number {
   }
   let avgGain = gain / period;
   let avgLoss = loss / period;
-  for (let i = period + 1; i < values.length; i++) {
+  out[period] = avgLoss === 0 ? 100 : 100 - 100 / (1 + avgGain / avgLoss);
+  for (let i = period + 1; i < n; i++) {
     const diff = values[i] - values[i - 1];
     const g = diff > 0 ? diff : 0;
     const l = diff < 0 ? -diff : 0;
     avgGain = (avgGain * (period - 1) + g) / period;
     avgLoss = (avgLoss * (period - 1) + l) / period;
+    out[i] = avgLoss === 0 ? 100 : 100 - 100 / (1 + avgGain / avgLoss);
   }
-  if (avgLoss === 0) return 100;
-  const rs = avgGain / avgLoss;
-  return 100 - 100 / (1 + rs);
+  return out;
+}
+
+export function computeRsi(values: number[], period = 14): number {
+  if (values.length === 0) return 50;
+  return rsiSeries(values, period)[values.length - 1];
 }
 
 export function atrSeries(candles: CandleLike[], period = 14): number[] {

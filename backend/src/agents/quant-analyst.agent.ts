@@ -7,6 +7,8 @@ export type TradeAction = 'LONG' | 'SHORT' | 'HOLD';
 export const MIN_ADX = 22;
 /** Spot LONG: a realistic 1h target never sits above +6% from the entry. */
 export const MAX_TAKE_PROFIT_PCT = 0.06;
+/** Do not open a LONG when RSI(14) is above this level (overbought). */
+export const RSI_OVERBOUGHT = 68;
 
 export interface QuantReport {
   action: TradeAction;
@@ -15,6 +17,7 @@ export interface QuantReport {
   takeProfit: number;
   confidence: number;
   reasoning: string;
+  rsi14?: number;
 }
 
 export interface MarketRegime {
@@ -28,6 +31,7 @@ const QUANT_SYSTEM =
   'You are a quantitative trading analyst. Given 1h OHLCV candles and technical metrics ' +
   '(with a 4h trend regime for confirmation), find a trade setup. For a LONG: base stopLoss on entryPrice - 1.5 * ATR14 and ' +
   'target takeProfit within 4.0-4.8 * ATR14 (R:R 2.67-3.20 before fees, above 2.5 after the 0.2% fees), never multi-week moves and never above entryPrice * 1.06 (+6%). ' +
+  'Never propose LONG when RSI14 > 68 (overbought); wait for a pullback instead. ' +
   'Respond with JSON only: ' +
   '{"action":"LONG"|"SHORT"|"HOLD","entryPrice":number,"stopLoss":number,"takeProfit":number,"confidence":number,"reasoning":string}. ' +
   'The "reasoning" field MUST be written in Russian, concise and clear.';
@@ -81,6 +85,17 @@ export function applyRegimeFilter(report: QuantReport, regime: MarketRegime): Qu
   return report;
 }
 
+export function applyRsiFilter(report: QuantReport, rsi14: number): QuantReport {
+  if (report.action === 'LONG' && rsi14 > RSI_OVERBOUGHT) {
+    return {
+      ...report,
+      action: 'HOLD',
+      reasoning: `${report.reasoning} [Перекупленность: RSI > 68, ждём откат]`.trim(),
+    };
+  }
+  return report;
+}
+
 @Injectable()
 export class QuantAnalystAgent {
   private readonly model = process.env.AI_FAST_MODEL ?? '';
@@ -112,6 +127,7 @@ export class QuantAnalystAgent {
         }),
       },
     ]);
-    return applyRegimeFilter(normalizeQuantReport(raw), regime);
+    const report = applyRegimeFilter(normalizeQuantReport(raw), regime);
+    return applyRsiFilter({ ...report, rsi14: metrics.rsi14 }, metrics.rsi14);
   }
 }

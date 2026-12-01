@@ -1,6 +1,7 @@
 import type { LlmClient } from './llm.client.js';
 import {
   applyRegimeFilter,
+  applyRsiFilter,
   computeRegime,
   QuantAnalystAgent,
   normalizeQuantReport,
@@ -43,6 +44,24 @@ describe('normalizeQuantReport', () => {
       takeProfit: 104,
     });
     expect(report.takeProfit).toBe(104);
+  });
+});
+
+describe('applyRsiFilter', () => {
+  const long = { action: 'LONG' as const, entryPrice: 100, stopLoss: 99, takeProfit: 103, confidence: 0.8, reasoning: 'breakout' };
+
+  it('holds a LONG when RSI is overbought (72)', () => {
+    const result = applyRsiFilter(long, 72);
+    expect(result.action).toBe('HOLD');
+    expect(result.reasoning).toContain('Перекупленность');
+  });
+
+  it('keeps a LONG when RSI is not overbought (64)', () => {
+    expect(applyRsiFilter(long, 64).action).toBe('LONG');
+  });
+
+  it('keeps a LONG at exactly the threshold (68)', () => {
+    expect(applyRsiFilter(long, 68).action).toBe('LONG');
   });
 });
 
@@ -175,7 +194,8 @@ describe('QuantAnalystAgent.analyze', () => {
 
     const report = await agent.analyze('BTCUSDT', candles);
 
-    expect(report.action).toBe('LONG');
+    expect(report.action).toBe('HOLD'); // pure uptrend → RSI 100 > 68
+    expect(report.reasoning).toContain('Перекупленность');
     expect(report.entryPrice).toBe(100);
     expect(report.confidence).toBe(0.7);
     expect(completeJson).toHaveBeenCalledTimes(1);
