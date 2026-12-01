@@ -4,6 +4,7 @@ import { BinanceConnector } from '../broker/binance.connector.js';
 import { PrismaService } from '../database/prisma.service.js';
 import { breakevenStop, RiskGuardService } from '../risk/risk-guard.service.js';
 import { adxSeries, atrSeries, CandleLike, emaSeries } from '../agents/technical.js';
+import { MAX_TAKE_PROFIT_PCT } from '../agents/quant-analyst.agent.js';
 
 const FEE_PER_SIDE = 0.001; // 0.1% taker fee per side
 const SLIPPAGE = 0.0005; // 0.05% slippage
@@ -178,7 +179,9 @@ export function runBacktest(
       if (side && adx[i] > params.minAdx && atr[i] > 0) {
         const entry = side === 'LONG' ? candle.close * (1 + SLIPPAGE) : candle.close * (1 - SLIPPAGE);
         const stop = side === 'LONG' ? entry - params.stopAtr * atr[i] : entry + params.stopAtr * atr[i];
-        const take = side === 'LONG' ? entry + params.takeAtr * atr[i] : entry - params.takeAtr * atr[i];
+        const rawTake = side === 'LONG' ? entry + params.takeAtr * atr[i] : entry - params.takeAtr * atr[i];
+        // Match the live bot: a spot LONG target never exceeds +6% from the entry.
+        const take = side === 'LONG' ? Math.min(rawTake, entry * (1 + MAX_TAKE_PROFIT_PCT)) : rawTake;
         const risk = Math.abs(entry - stop);
         const netReward = Math.abs(take - entry) - entry * ROUND_TRIP_FEE;
         if (risk > 0 && netReward / risk >= RR_MIN) {

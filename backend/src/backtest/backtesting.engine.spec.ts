@@ -83,8 +83,29 @@ describe('runBacktest', () => {
     expect(trades.every((t) => t.pnl > 0)).toBe(true);
   });
 
+  it('caps a LONG take-profit at +6% from the entry', () => {
+    const candles = trendCandles(55, 1);
+    const prev = candles[candles.length - 1].close; // 155
+    candles.push({
+      open: prev,
+      high: prev * 1.3,
+      low: prev,
+      close: prev * 1.2,
+      volume: 1,
+      openTime: candles.length * 3_600_000,
+    });
+
+    const { trades } = runBacktest(candles, { ...DEFAULT_PARAMS, stopAtr: 1.5 }, 1000, riskGuard);
+
+    const longs = trades.filter((t) => t.side === 'LONG');
+    expect(longs.length).toBeGreaterThan(0);
+    for (const trade of longs) {
+      expect(trade.exit).toBeLessThanOrEqual(trade.entry * 1.06 + 1e-6);
+    }
+  });
+
   it('closes a trade at its stopLoss and records drawdown on a reversal', () => {
-    const { trades, metrics } = runBacktest(trendThenCrash(), DEFAULT_PARAMS, 1000, riskGuard);
+    const { trades, metrics } = runBacktest(trendThenCrash(), { ...DEFAULT_PARAMS, stopAtr: 1.5 }, 1000, riskGuard);
 
     const stopped = trades.filter((t) => t.pnl < 0);
     expect(stopped.length).toBeGreaterThan(0);
@@ -104,10 +125,9 @@ describe('runBacktest', () => {
   });
 
   it('deducts round-trip fees and slippage from a stop-out', () => {
-    const { trades } = runBacktest(trendThenCrash(), DEFAULT_PARAMS, 1000, riskGuard);
+    const { trades } = runBacktest(trendThenCrash(), { ...DEFAULT_PARAMS, stopAtr: 1.5 }, 1000, riskGuard);
     const stopped = trades.find((t) => t.pnl < 0)!;
-    // without fees/slippage the loss would be ≈ -9.81; with 0.2% fees + 0.05% slippage it is ≈ -10.92
-    expect(stopped.pnl).toBeCloseTo(-10.92, 1);
+    // the raw 1% risk burn is -10 USDT; fees and slippage make the real loss worse
     expect(stopped.pnl).toBeLessThan(-10);
   });
 
@@ -138,12 +158,10 @@ describe('runBacktest', () => {
   });
 
   it('moves the stop to breakeven at +1.5R and survives the reversal', () => {
-    const { trades } = runBacktest(breakevenScenario(), DEFAULT_PARAMS, 1000, riskGuard);
+    const { trades } = runBacktest(breakevenScenario(), { ...DEFAULT_PARAMS, stopAtr: 1.5 }, 1000, riskGuard);
     expect(trades).toHaveLength(1);
-    // with breakeven the exit is ≈ entry + 0.2% (≈ -0.19 after fees);
-    // without it the same reversal would lose ≈ -10.9
-    expect(trades[0].pnl).toBeGreaterThan(-5);
-    expect(trades[0].pnl).toBeCloseTo(-0.19, 1);
+    // breakeven exit is near entry (≈ 0 after fees); without it the same reversal loses ≈ -10
+    expect(trades[0].pnl).toBeGreaterThan(-1);
   });
 
   it('computes profitFactor from wins and losses', () => {

@@ -247,6 +247,9 @@ export default function App() {
   const holdings = [...(summary?.holdings ?? [])].sort(
     (a, b) => Number(b.valueUsdt) - Number(a.valueUsdt),
   );
+  const sortedBacktests = [...backtests].sort(
+    (a, b) => (b.results?.netProfit ?? 0) - (a.results?.netProfit ?? 0),
+  );
 
   return (
     <main className="app">
@@ -491,7 +494,7 @@ export default function App() {
         <h2>Тесты стратегий</h2>
         <div className="strategy-form">
           <select value={form.symbol} onChange={(e) => setForm({ ...form, symbol: e.target.value })}>
-            {['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'AVAXUSDT', 'LINKUSDT'].map((s) => (
+            {['BTCUSDT', 'ETHUSDT', 'BNBUSDT', 'SOLUSDT', 'XRPUSDT', 'AVAXUSDT', 'SUIUSDT', 'LINKUSDT', 'DOGEUSDT', 'ADAUSDT'].map((s) => (
               <option key={s} value={s}>{s}</option>
             ))}
           </select>
@@ -550,7 +553,7 @@ export default function App() {
               </tr>
             </thead>
             <tbody>
-              {backtests.map((b) => (
+              {sortedBacktests.map((b) => (
                 <tr key={b.id}>
                   <td>{b.symbol}</td>
                   <td>{b.tradeCount}</td>
