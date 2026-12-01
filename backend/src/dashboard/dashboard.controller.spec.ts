@@ -11,7 +11,7 @@ import type { DashboardService } from './dashboard.service.js';
 const makeController = () => {
   const prisma = {
     exchangeAccount: { findFirst: vi.fn() },
-    riskState: { findUnique: vi.fn(), update: vi.fn() },
+    riskState: { findUnique: vi.fn(), update: vi.fn(), upsert: vi.fn() },
     marketNews: { count: vi.fn(), findMany: vi.fn() },
     equitySnapshot: { findMany: vi.fn() },
     position: { findMany: vi.fn(), count: vi.fn() },
@@ -95,19 +95,26 @@ describe('DashboardController.summary', () => {
 });
 
 describe('DashboardController.resetKillSwitch', () => {
-  it('resets the kill switch and records an incident', async () => {
+  it('resets the kill switch and daily loss limit via upsert', async () => {
     const { controller, prisma } = makeController();
-    prisma.exchangeAccount.findFirst.mockResolvedValue({ id: 'acc1' });
-    prisma.riskState.update.mockResolvedValue({});
+    prisma.exchangeAccount.findFirst.mockResolvedValue({ id: 'acc1', balance: new Prisma.Decimal(1000) });
+    prisma.riskState.upsert.mockResolvedValue({});
     prisma.riskIncident.create.mockResolvedValue({});
 
     const result = await controller.resetKillSwitch();
 
     expect(result).toEqual({ ok: true });
-    expect(prisma.riskState.update).toHaveBeenCalledWith({
-      where: { exchangeAccountId: 'acc1' },
-      data: { killSwitchActive: false, killSwitchActivatedAt: null, killSwitchReason: null },
-    });
+    expect(prisma.riskState.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { exchangeAccountId: 'acc1' },
+        update: expect.objectContaining({
+          killSwitchActive: false,
+          killSwitchActivatedAt: null,
+          killSwitchReason: null,
+          dailyLimitResetAt: expect.any(Date),
+        }),
+      }),
+    );
     const incident = prisma.riskIncident.create.mock.calls[0][0].data;
     expect(incident.type).toBe(RiskIncidentType.KILL_SWITCH);
     expect(incident.severity).toBe(Criticality.MEDIUM);

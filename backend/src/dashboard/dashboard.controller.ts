@@ -154,8 +154,8 @@ export class DashboardController {
 
   @UseGuards(AdminGuard)
   @Post('cycle/trigger')
-  async triggerCycle(@Body() body: { symbol?: string }) {
-    return this.worker.runCycle(body.symbol ?? 'BTCUSDT');
+  async triggerCycle(@Body() body?: { symbol?: string }) {
+    return this.worker.runCycle(body?.symbol ?? 'BTCUSDT');
   }
 
   @UseGuards(AdminGuard)
@@ -165,16 +165,29 @@ export class DashboardController {
     if (!account) {
       throw new NotFoundException('no active account');
     }
-    await this.prisma.riskState.update({
+    const now = new Date();
+    await this.prisma.riskState.upsert({
       where: { exchangeAccountId: account.id },
-      data: { killSwitchActive: false, killSwitchActivatedAt: null, killSwitchReason: null },
+      update: {
+        killSwitchActive: false,
+        killSwitchActivatedAt: null,
+        killSwitchReason: null,
+        dailyLimitResetAt: now,
+      },
+      create: {
+        exchangeAccountId: account.id,
+        peakBalance: account.balance,
+        currentEquity: account.balance,
+        killSwitchActive: false,
+        dailyLimitResetAt: now,
+      },
     });
     await this.prisma.riskIncident.create({
       data: {
         exchangeAccountId: account.id,
         type: RiskIncidentType.KILL_SWITCH,
         severity: Criticality.MEDIUM,
-        message: 'Kill-Switch manually reset from dashboard',
+        message: 'Kill-Switch and daily loss limit manually reset from dashboard',
       },
     });
     return { ok: true };

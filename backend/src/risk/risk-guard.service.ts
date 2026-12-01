@@ -290,12 +290,20 @@ export class RiskGuardService {
     balance: Decimalish,
     now: Date = new Date(),
   ): Promise<DailyLossState> {
+    const riskState = await this.prisma.riskState.findUnique({
+      where: { exchangeAccountId: accountId },
+    });
+    const resetAt = riskState?.dailyLimitResetAt ?? null;
+    const dayStart = startOfUtcDay(now);
+    // Only trades after the later of (UTC day start, manual reset) count.
+    const since = resetAt && resetAt.getTime() > dayStart.getTime() ? resetAt : dayStart;
+
     // The block is persisted as a RiskIncident, so a server restart does not lift it.
     const existing = await this.prisma.riskIncident.findFirst({
       where: {
         exchangeAccountId: accountId,
         type: RiskIncidentType.DAILY_LOSS_LIMIT,
-        occurredAt: { gte: startOfUtcDay(now) },
+        occurredAt: { gte: since },
       },
     });
     if (existing) {
@@ -307,7 +315,6 @@ export class RiskGuardService {
       };
     }
 
-    const since = new Date(now.getTime() - 24 * 3600 * 1000);
     const trades = await this.prisma.trade.findMany({
       where: { exchangeAccountId: accountId, closedAt: { gte: since } },
       orderBy: { closedAt: 'desc' },

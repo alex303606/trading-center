@@ -261,6 +261,7 @@ model RiskState {
   killSwitchActive      Boolean   @default(false)
   killSwitchActivatedAt DateTime?
   killSwitchReason      String?
+  dailyLimitResetAt     DateTime?
   updatedAt             DateTime  @updatedAt
 
   account   ExchangeAccount @relation(fields: [exchangeAccountId], references: [id], onDelete: Cascade)

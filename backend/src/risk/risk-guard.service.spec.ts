@@ -353,6 +353,20 @@ describe('RiskGuardService daily loss limit', () => {
     expect(prisma.riskIncident.create).toHaveBeenCalledTimes(1); // no duplicate incident
     expect(prisma.trade.findMany).toHaveBeenCalledTimes(1); // trades not re-queried
   });
+
+  it('lifts the block after a manual daily reset (dailyLimitResetAt)', async () => {
+    const { service, prisma } = makeService();
+    const resetAt = new Date(Date.now() - 5 * 60_000);
+    prisma.riskState.findUnique.mockResolvedValue({ dailyLimitResetAt: resetAt });
+    prisma.riskIncident.findFirst.mockResolvedValue(null);
+    prisma.trade.findMany.mockResolvedValue([]);
+
+    const result = await service.evaluateDailyLoss('acc1', 1000);
+
+    expect(result.blocked).toBe(false);
+    expect(prisma.riskIncident.findFirst.mock.calls[0][0].where.occurredAt.gte).toBe(resetAt);
+    expect(prisma.trade.findMany.mock.calls[0][0].where.closedAt.gte).toBe(resetAt);
+  });
 });
 
 describe('breakevenStop', () => {
