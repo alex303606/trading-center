@@ -111,8 +111,28 @@ function EquityChart({ points }: { points: EquityPoint[] }) {
     })
     .join(' ');
   return (
-    <svg viewBox={`0 0 ${width} ${height}`} className="chart" role="img" aria-label="Кривая капитала">
-      <polyline points={coords} fill="none" stroke="#22c55e" strokeWidth="2" />
+    <svg
+      viewBox={`0 0 ${width} ${height}`}
+      className="chart"
+      preserveAspectRatio="none"
+      role="img"
+      aria-label="Кривая капитала"
+    >
+      <defs>
+        <linearGradient id="equityFill" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor="#22c55e" stopOpacity="0.28" />
+          <stop offset="100%" stopColor="#22c55e" stopOpacity="0" />
+        </linearGradient>
+      </defs>
+      <polygon points={`${pad},${height - pad} ${coords} ${width - pad},${height - pad}`} fill="url(#equityFill)" />
+      <polyline
+        points={coords}
+        fill="none"
+        stroke="#22c55e"
+        strokeWidth="2"
+        vectorEffect="non-scaling-stroke"
+        strokeLinejoin="round"
+      />
     </svg>
   );
 }
@@ -367,7 +387,7 @@ export default function App() {
         </section>
       </div>
 
-      <section className="panel wide">
+      <section className="panel">
           <h2>Открытые позиции</h2>
           {positions.length === 0 ? (
             <div className="muted">Нет открытых позиций</div>
@@ -403,7 +423,8 @@ export default function App() {
                       <td>{fmt(p.stopLoss)}</td>
                       <td>{fmt(p.takeProfit)}</td>
                       <td className={Number(p.unrealizedPnlUsdt) >= 0 ? 'pos' : 'neg'}>
-                        {p.unrealizedPnlUsdt ?? '—'} USDT ({p.unrealizedPnlPct ?? '—'}%)
+                        {fmt(p.unrealizedPnlUsdt)} USDT{' '}
+                        <span className="pnl-pct">({fmt(p.unrealizedPnlPct)}%)</span>
                       </td>
                       <td>
                         <button
@@ -420,11 +441,14 @@ export default function App() {
               </table>
             </div>
           )}
+      </section>
 
-          <h3>Последние сделки</h3>
-          {trades.length === 0 ? (
-            <div className="muted">Нет закрытых сделок</div>
-          ) : (
+      <section className="panel">
+        <h2>Последние сделки</h2>
+        {trades.length === 0 ? (
+          <div className="muted">Нет закрытых сделок</div>
+        ) : (
+          <div className="table-scroll">
             <table>
               <thead>
                 <tr>
@@ -450,7 +474,8 @@ export default function App() {
                 ))}
               </tbody>
             </table>
-          )}
+          </div>
+        )}
       </section>
 
       <section className="panel">
@@ -493,7 +518,10 @@ export default function App() {
               <li key={l.id} className={`lesson sev-${l.severity.toLowerCase()}`}>
                 <span className="sev">{SEVERITY_LABELS[l.severity] ?? l.severity}</span>
                 <span className="lesson-text">{l.lesson}</span>
-                <span className="lesson-symbol">{l.symbol ?? 'общий рынок'}</span>
+                <span className={`lesson-symbol${l.symbol ? '' : ' lesson-symbol--muted'}`}>
+                  {l.symbol ? <CoinIcon symbol={l.symbol} size={18} /> : null}
+                  {l.symbol ?? 'общий рынок'}
+                </span>
               </li>
             ))}
           </ul>
@@ -503,9 +531,9 @@ export default function App() {
       <section className="panel">
         <h2>Тесты стратегий</h2>
         <div className="strategy-form">
-          <div className="select-coin-wrapper" style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+          <div className="select-coin-wrapper">
             <CoinIcon symbol={form.symbol} size={22} />
-            <select value={form.symbol} onChange={(e) => setForm({ ...form, symbol: e.target.value })}>
+            <select className="symbol-select" value={form.symbol} onChange={(e) => setForm({ ...form, symbol: e.target.value })}>
               {['BTCUSDT', 'ETHUSDT', 'BNBUSDT', 'SOLUSDT', 'XRPUSDT', 'AVAXUSDT', 'SUIUSDT', 'LINKUSDT', 'DOGEUSDT', 'ADAUSDT'].map((s) => (
                 <option key={s} value={s}>{s}</option>
               ))}
@@ -540,16 +568,18 @@ export default function App() {
             Депозит
             <input type="number" value={form.initialBalance} onChange={(e) => setForm({ ...form, initialBalance: e.target.value })} />
           </label>
-          <button onClick={onSubmitBacktest} disabled={runningBacktest}>
-            {runningBacktest ? 'Тестируем…' : 'Запустить тест на истории'}
-          </button>
-          <button
-            className="secondary"
-            onClick={onClearBacktests}
-            disabled={backtests.length === 0 || clearingBacktests}
-          >
-            {clearingBacktests ? 'Очищаем…' : 'Очистить'}
-          </button>
+          <div className="strategy-actions">
+            <button onClick={onSubmitBacktest} disabled={runningBacktest}>
+              {runningBacktest ? 'Тестируем…' : 'Запустить тест'}
+            </button>
+            <button
+              className="danger"
+              onClick={onClearBacktests}
+              disabled={backtests.length === 0 || clearingBacktests}
+            >
+              {clearingBacktests ? 'Очищаем…' : 'Очистить'}
+            </button>
+          </div>
         </div>
         {backtests.length === 0 ? (
           <div className="muted">Нет прогонов бэктеста</div>
