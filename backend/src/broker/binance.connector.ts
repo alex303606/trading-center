@@ -16,6 +16,7 @@ import type {
 } from './i-broker.connector.js';
 
 const TESTNET_BASE_URL = 'https://testnet.binance.vision';
+const PUBLIC_KLINES_URL = 'https://api.binance.com/api/v3/klines';
 const FILTERS_TTL_MS = 60 * 60 * 1000;
 const FALLBACK_STEP_SIZE = '0.001';
 const FALLBACK_TICK_SIZE = '0.01';
@@ -108,8 +109,21 @@ export class BinanceConnector implements IBrokerConnector {
   }
 
   async getCandles(symbol: string, interval: string, limit = 100): Promise<BrokerCandle[]> {
-    const klines = await this.client.uiklines(symbol, interval as Interval, { limit });
-    return klines.map((k) => ({
+    // Market data is public and keyless; the testnet Spot client carries almost no
+    // history, so fall back to the public REST klines to get a full window.
+    try {
+      const klines = await this.client.uiklines(symbol, interval as Interval, { limit });
+      if (klines.length >= limit) {
+        return klines.map((k) => this.mapKline(symbol, interval, k));
+      }
+    } catch {
+      // fall through to the public endpoint
+    }
+    return this.fetchPublicKlines(symbol, interval, limit);
+  }
+
+  private mapKline(symbol: string, interval: string, k: (number | string)[]): BrokerCandle {
+    return {
       symbol,
       interval,
       openTime: Number(k[0]),
@@ -119,7 +133,17 @@ export class BinanceConnector implements IBrokerConnector {
       close: Number(k[4]),
       volume: Number(k[5]),
       closeTime: Number(k[6]),
-    }));
+    };
+  }
+
+  private async fetchPublicKlines(symbol: string, interval: string, limit: number): Promise<BrokerCandle[]> {
+    const url = `${PUBLIC_KLINES_URL}?symbol=${encodeURIComponent(symbol)}&interval=${encodeURIComponent(interval)}&limit=${limit}`;
+    const res = await fetch(url);
+    if (!res.ok) {
+      throw new Error(`public klines ${res.status} for ${symbol} ${interval}`);
+    }
+    const data = (await res.json()) as (number | string)[][];
+    return data.map((k) => this.mapKline(symbol, interval, k));
   }
 
   async getOpenPositions(): Promise<BrokerPosition[]> {
@@ -146,6 +170,15 @@ export class BinanceConnector implements IBrokerConnector {
     const ticker = await this.client.ticker24hr({ symbol });
     const item = Array.isArray(ticker) ? ticker[0] : ticker;
     return { symbol, quoteVolume: Number(item.quoteVolume), lastPrice: Number(item.lastPrice) };
+  }
+
+  // Safe price: a token without a *USDT pair (or a failed call) yields null, never an exception.
+  async getTickerPrice(symbol: string): Promise<number | null> {
+    try {
+      return (await this.getTicker24h(symbol)).lastPrice;
+    } catch {
+      return null;
+    }
   }
 
   async placeOrder(input: BrokerPlaceOrderInput): Promise<BrokerOrder> {

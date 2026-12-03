@@ -37,6 +37,13 @@ const fmtTime = (iso: string): string => {
   return `${p(d.getDate())}.${p(d.getMonth() + 1)} ${p(d.getHours())}:${p(d.getMinutes())}`;
 };
 
+const fmtPrice = (value: string | number | null | undefined): string => {
+  const n = Number(value ?? 0);
+  if (!Number.isFinite(n) || n <= 0) return '—';
+  const digits = n >= 1 ? 2 : n >= 0.01 ? 4 : 8;
+  return `$${n.toLocaleString('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits })}`;
+};
+
 const CRIT_LABELS: Record<string, string> = {
   CRITICAL: 'КРИТИЧНО',
   HIGH: 'ВЫСОКАЯ',
@@ -330,7 +337,21 @@ export default function App() {
         </div>
         <div className="stat">
           <span className="label">Пары</span>
-          <span className="muted">{(summary?.watchedSymbols ?? []).join(', ') || '—'}</span>
+          {summary?.pairs?.length ? (
+            <ul className="pairs-list">
+              {summary.pairs.map(({ symbol, price }) => (
+                <li key={symbol} className="pair-row">
+                  <span className="pair-id">
+                    <CoinIcon symbol={symbol} size={16} />
+                    {symbol}
+                  </span>
+                  <span className="pair-price">{fmtPrice(price)}</span>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <span className="muted">—</span>
+          )}
         </div>
         <div className="actions">
           <button
@@ -453,7 +474,8 @@ export default function App() {
               <thead>
                 <tr>
                   <th>Пара</th>
-                  <th>Сторона</th>
+                  <th>Куплено по</th>
+                  <th>Продано по</th>
                   <th>PnL</th>
                   <th>PnL %</th>
                   <th>Закрыта</th>
@@ -466,7 +488,8 @@ export default function App() {
                       <CoinIcon symbol={t.symbol} />
                       {t.symbol}
                     </td>
-                    <td className={t.side === 'BUY' ? 'long' : 'short'}>{SIDE_LABELS[t.side] ?? t.side}</td>
+                    <td>{fmtPrice(t.entryPrice)}</td>
+                    <td>{fmtPrice(t.exitPrice)}</td>
                     <td className={Number(t.netProfit) >= 0 ? 'pos' : 'neg'}>{fmt(t.netProfit)}</td>
                     <td className={Number(t.pnlPct) >= 0 ? 'pos' : 'neg'}>{fmt(t.pnlPct)}%</td>
                     <td>{new Date(t.closedAt).toLocaleString()}</td>
@@ -509,22 +532,30 @@ export default function App() {
           </ul>
         )}
 
-        <h3>Уроки самообучения ИИ</h3>
+      </section>
+
+      <section className="card">
+        <h2>Уроки самообучения ИИ</h2>
         {lessons.length === 0 ? (
-          <div className="muted">Пока нет уроков</div>
+          <div className="muted">Пока нет уроков — рефлексия запустится после первых закрытых сделок</div>
         ) : (
-          <ul className="lessons">
-            {lessons.map((l) => (
-              <li key={l.id} className={`lesson sev-${l.severity.toLowerCase()}`}>
-                <span className="sev">{SEVERITY_LABELS[l.severity] ?? l.severity}</span>
-                <span className="lesson-text">{l.lesson}</span>
-                <span className={`lesson-symbol${l.symbol ? '' : ' lesson-symbol--muted'}`}>
-                  {l.symbol ? <CoinIcon symbol={l.symbol} size={18} /> : null}
-                  {l.symbol ?? 'общий рынок'}
-                </span>
-              </li>
-            ))}
-          </ul>
+          <div className="lessons-scroll">
+            <ul className="lessons">
+              {lessons.map((l) => (
+                <li key={l.id} className={`lesson sev-${l.severity.toLowerCase()}`}>
+                  <span className="sev">{SEVERITY_LABELS[l.severity] ?? l.severity}</span>
+                  <span className="lesson-text">{l.lesson}</span>
+                  <span className="lesson-meta">
+                    <span className="lesson-date">{new Date(l.createdAt).toLocaleDateString()}</span>
+                    <span className={`lesson-symbol${l.symbol ? '' : ' lesson-symbol--muted'}`}>
+                      {l.symbol ? <CoinIcon symbol={l.symbol} size={18} /> : null}
+                      {l.symbol ?? 'общий рынок'}
+                    </span>
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </div>
         )}
       </section>
 
@@ -593,6 +624,9 @@ export default function App() {
                 <th>Профит-фактор</th>
                 <th>Макс. просадка</th>
                 <th>Чистая прибыль</th>
+                <th>OOS экзамен</th>
+                <th>Sharpe</th>
+                <th>Expectancy</th>
               </tr>
             </thead>
             <tbody>
@@ -612,6 +646,21 @@ export default function App() {
                     }
                   >
                     {b.results?.netProfit != null ? fmt(b.results.netProfit, 2) : '—'}
+                  </td>
+                  <td>
+                    {b.results?.passedOutOfSample === true ? (
+                      <span className="oos-pass">Пройден</span>
+                    ) : b.results?.passedOutOfSample === false ? (
+                      <span className="oos-fail">Не пройден</span>
+                    ) : (
+                      <span className="muted">—</span>
+                    )}
+                  </td>
+                  <td>{b.results?.sharpeRatio != null ? fmt(b.results.sharpeRatio, 2) : '—'}</td>
+                  <td className={b.results?.expectancy != null && b.results.expectancy >= 0 ? 'pos' : 'neg'}>
+                    {b.results?.expectancy != null
+                      ? `${b.results.expectancy >= 0 ? '+' : '-'}$${Math.abs(b.results.expectancy).toFixed(2)}`
+                      : '—'}
                   </td>
                 </tr>
               ))}

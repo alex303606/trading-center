@@ -2,10 +2,10 @@ import { Injectable, Optional } from '@nestjs/common';
 import { AgentRole, Prisma } from '@prisma/client';
 import { BinanceConnector } from '../broker/binance.connector.js';
 import { PrismaService } from '../database/prisma.service.js';
-import { TelegramNotificationService } from '../notifications/telegram-notification.service.js';
+import { escapeHtml, TelegramNotificationService } from '../notifications/telegram-notification.service.js';
 import { LlmClient } from './llm.client.js';
 import { NewsSentimentAgent } from './news-sentiment.agent.js';
-import { applyRsiFilter, QuantAnalystAgent, normalizeQuantReport, QuantReport } from './quant-analyst.agent.js';
+import { applyRsiFilter, LessonHint, QuantAnalystAgent, normalizeQuantReport, QuantReport } from './quant-analyst.agent.js';
 import { CandleLike } from './technical.js';
 
 const DEFAULT_RISK_PCT = 1.5;
@@ -30,6 +30,7 @@ const ORCH_SYSTEM =
   'You are the portfolio orchestrator. Trading is SPOT ONLY (no margin, no short selling): ' +
   'you may decide LONG (buy on a confirmed bullish setup with R:R >= 2.5) or HOLD. ' +
   'SHORT is strictly forbidden. Consider the "lessons" (past-trade rules) when deciding. ' +
+  'Up to 3 concurrent LONG positions are allowed, including another entry in a symbol that already has an open position. ' +
   'Respond with JSON only: ' +
   '{"action":"LONG"|"HOLD","entryPrice":number,"stopLoss":number,"takeProfit":number,"confidence":number,"reasoning":string}. ' +
   'The "reasoning" field MUST be written in Russian, concise and clear.';
@@ -79,7 +80,6 @@ export class PortfolioOrchestratorAgent {
   ) {}
 
   async decide(input: OrchestratorInput): Promise<OrchestratorDecision> {
-    const quantReport = await this.quant.analyze(input.symbol, input.candles, input.candles4h);
     const newsVeto = await this.news.hasVeto();
     const position = await this.prisma.position.findFirst({
       where: { symbol: input.symbol, status: 'OPEN' },
@@ -87,11 +87,26 @@ export class PortfolioOrchestratorAgent {
     const account = await this.prisma.exchangeAccount.findUnique({ where: { id: input.accountId } });
     const balance = account?.balance?.toString() ?? '0';
 
-    const lessons = await this.prisma.agentLesson.findMany({
-      where: { isActive: true, OR: [{ symbol: input.symbol }, { symbol: null }] },
-      orderBy: { createdAt: 'desc' },
-      take: 7,
-    });
+    // Up to 7 recent symbol-specific + 8 general lessons → up to 15 relevant lessons.
+    const [symbolLessons, generalLessons] = await Promise.all([
+      this.prisma.agentLesson.findMany({
+        where: { isActive: true, symbol: input.symbol },
+        orderBy: { createdAt: 'desc' },
+        take: 7,
+      }),
+      this.prisma.agentLesson.findMany({
+        where: { isActive: true, symbol: null },
+        orderBy: { createdAt: 'desc' },
+        take: 8,
+      }),
+    ]);
+    const lessons: LessonHint[] = [...symbolLessons, ...generalLessons].map((l) => ({
+      lesson: l.lesson,
+      severity: l.severity,
+      symbol: l.symbol,
+    }));
+
+    const quantReport = await this.quant.analyze(input.symbol, input.candles, input.candles4h, lessons);
 
     const raw = await this.llm.completeJson<unknown>(this.model, [
       { role: 'system', content: ORCH_SYSTEM },
@@ -103,7 +118,7 @@ export class PortfolioOrchestratorAgent {
           newsVeto,
           hasOpenPosition: Boolean(position),
           balance,
-          lessons: lessons.map((l) => ({ lesson: l.lesson, severity: l.severity, symbol: l.symbol })),
+          'HISTORICAL LESSONS & MISTAKES TO AVOID': lessons,
         }),
       },
     ]);
@@ -112,7 +127,8 @@ export class PortfolioOrchestratorAgent {
 
     let orderPlaced = false;
     let orderError: string | null = null;
-    if (!newsVeto && decision.action !== 'HOLD' && !position) {
+    // Re-entries are allowed: the total position cap lives in the TradingCycleWorker, not per symbol.
+    if (!newsVeto && decision.action !== 'HOLD') {
       const quantity = sizePosition(
         Number(balance),
         decision.entryPrice,
@@ -145,7 +161,7 @@ export class PortfolioOrchestratorAgent {
           },
         });
         const risk = Math.abs(decision.entryPrice - decision.stopLoss);
-        const reward = Math.abs(decision.takeProfit - decision.entryPrice) - decision.entryPrice * 0.002;
+        const reward = Math.abs(decision.takeProfit - decision.entryPrice) - decision.entryPrice * 0.003;
         const rr = risk > 0 ? (reward / risk).toFixed(2) : '—';
         void this.telegram?.send(
           `🟢 <b>Открыта позиция LONG</b>\n` +
@@ -155,7 +171,7 @@ export class PortfolioOrchestratorAgent {
             `Стоп-лосс: <code>${decision.stopLoss}</code>\n` +
             `Тейк-профит: <code>${decision.takeProfit}</code>\n` +
             `R:R: <b>${rr}</b>\n` +
-            `Обоснование: ${decision.reasoning || '—'}`,
+            `Обоснование: ${escapeHtml(decision.reasoning || '—')}`,
         );
       } catch (error) {
         orderError = error instanceof Error ? error.message : String(error);
@@ -173,6 +189,7 @@ export class PortfolioOrchestratorAgent {
           newsVeto,
           hasOpenPosition: Boolean(position),
           balance,
+          mode: quantReport.mode ?? null,
         } as unknown as Prisma.InputJsonValue,
         reasoning: decision.reasoning,
         output: output as unknown as Prisma.InputJsonValue,

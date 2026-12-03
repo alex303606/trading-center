@@ -6,6 +6,11 @@ export interface Holding {
   sharePct: string;
 }
 
+export interface WatchedPair {
+  symbol: string;
+  price: number;
+}
+
 export interface Summary {
   balance: string;
   freeUsdt: string;
@@ -16,6 +21,7 @@ export interface Summary {
   openPositionsCount: number;
   maxPositions: number;
   watchedSymbols: string[];
+  pairs: WatchedPair[];
   newsVetoActive: boolean;
   worker: { isRunning: boolean; lastRunAt: string | null };
 }
@@ -45,6 +51,8 @@ export interface Trade {
   id: string;
   symbol: string;
   side: string;
+  entryPrice: string;
+  exitPrice: string;
   netProfit: string;
   pnlPct: string;
   closedAt: string;
@@ -67,7 +75,13 @@ export interface Backtest {
   tradeCount: number;
   winRate: number | null;
   maxDrawdownPct: number | null;
-  results: { netProfit?: number; profitFactor?: number } | null;
+  results: {
+    netProfit?: number;
+    profitFactor?: number;
+    sharpeRatio?: number;
+    expectancy?: number;
+    passedOutOfSample?: boolean;
+  } | null;
   createdAt: string;
 }
 

@@ -44,6 +44,7 @@ export class DashboardController {
     const openPositionsCount = await this.prisma.position.count({ where: { status: 'OPEN' } });
     const drawdown = Number(riskState?.drawdownPct ?? 0);
     const breakdown = await this.dashboardService.getBalanceBreakdown();
+    const watchedSymbols = await this.screener.pickSymbols();
 
     return {
       balance: account?.balance?.toString() ?? '0',
@@ -58,7 +59,8 @@ export class DashboardController {
       activeRiskMultiplier: drawdown > 5 ? 0.5 : 1,
       openPositionsCount,
       maxPositions: MAX_OPEN_POSITIONS,
-      watchedSymbols: await this.screener.pickSymbols(),
+      watchedSymbols,
+      pairs: await this.dashboardService.getWatchedPairs(watchedSymbols),
       newsVetoActive: vetoCount > 0,
       worker: this.worker.getStatus(),
     };

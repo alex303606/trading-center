@@ -31,6 +31,7 @@ const makeController = () => {
   const dashboardService = {
     getBalanceBreakdown: vi.fn().mockResolvedValue({ freeUsdt: '1000', holdings: [] }),
     getOpenPositions: vi.fn().mockResolvedValue([]),
+    getWatchedPairs: vi.fn().mockResolvedValue([]),
   };
   const controller = new DashboardController(
     prisma as unknown as PrismaService,

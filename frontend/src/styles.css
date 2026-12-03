@@ -130,6 +130,39 @@ h3 {
   font-variant-numeric: tabular-nums;
 }
 
+/* ---------- watched pairs ---------- */
+
+.pairs-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pair-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 12px;
+}
+
+.pair-id {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.pair-price {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
 .badge {
   border-radius: 10px;
   padding: 9px 12px;
@@ -293,6 +326,26 @@ tbody tr:hover td {
   font-weight: 600;
 }
 
+.oos-pass,
+.oos-fail {
+  display: inline-block;
+  padding: 3px 8px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.oos-pass {
+  color: #16a34a;
+  background: rgba(34, 197, 94, 0.14);
+}
+
+.oos-fail {
+  color: #fca5a5;
+  background: rgba(239, 68, 68, 0.14);
+}
+
 .pnl-pct {
   opacity: 0.65;
   font-weight: 400;
@@ -442,6 +495,26 @@ details p {
 }
 
 /* ---------- lessons ---------- */
+
+.lessons-scroll {
+  max-height: 320px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-right: 10px;
+  scrollbar-gutter: stable;
+}
+
+.lesson-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.lesson-date {
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
 
 .lesson {
   display: grid;

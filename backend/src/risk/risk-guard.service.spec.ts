@@ -148,7 +148,7 @@ describe('RiskGuardService.evaluateRisk (balance 1000, leverage 1)', () => {
   });
 
   it('accepts a 1.5% trade', () => {
-    const result = service.evaluateRisk({ ...base, stopLoss: 98.5, takeProfit: 104 }, 1000);
+    const result = service.evaluateRisk({ ...base, stopLoss: 98.5, takeProfit: 104.2 }, 1000);
     expect(result.allowed).toBe(true);
     expect(result.riskPct?.toFixed(4)).toBe('1.5000');
   });
@@ -215,7 +215,7 @@ describe('RiskGuardService R:R filter', () => {
     );
     expect(result.allowed).toBe(false);
     expect(result.reason).toContain('R:R');
-    expect(result.rewardRiskRatio?.toFixed(2)).toBe('0.80');
+    expect(result.rewardRiskRatio?.toFixed(2)).toBe('0.70');
   });
 
   it('accepts a trade with R:R >= 2.5', () => {
@@ -224,7 +224,7 @@ describe('RiskGuardService R:R filter', () => {
       1000,
     );
     expect(result.allowed).toBe(true);
-    expect(result.rewardRiskRatio?.toFixed(2)).toBe('2.80');
+    expect(result.rewardRiskRatio?.toFixed(2)).toBe('2.70');
   });
 
   it('rejects a trade without takeProfit', () => {

@@ -16,6 +16,7 @@ import { QuantAnalystAgent } from './quant-analyst.agent.js';
     PostTradeReflectorAgent,
   ],
   exports: [
+    LlmClient,
     QuantAnalystAgent,
     NewsSentimentAgent,
     PortfolioOrchestratorAgent,

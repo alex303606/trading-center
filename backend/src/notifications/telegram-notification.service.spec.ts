@@ -1,8 +1,15 @@
 import { Logger } from '@nestjs/common';
-import { TelegramNotificationService } from './telegram-notification.service.js';
+import { escapeHtml, TelegramNotificationService } from './telegram-notification.service.js';
+
+describe('escapeHtml', () => {
+  it('escapes &, < and >', () => {
+    expect(escapeHtml('a & b < c > d')).toBe('a &amp; b &lt; c &gt; d');
+  });
+});
 
 describe('TelegramNotificationService', () => {
   afterEach(() => {
+    vi.restoreAllMocks();
     vi.unstubAllEnvs();
     vi.unstubAllGlobals();
   });
@@ -40,25 +47,62 @@ describe('TelegramNotificationService', () => {
     });
   });
 
-  it('logs a warning and does not throw on a network error', async () => {
-    vi.stubEnv('TELEGRAM_BOT_TOKEN', 'TOKEN');
-    vi.stubEnv('TELEGRAM_CHAT_ID', '123');
-    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
-    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('network down')));
-    const service = new TelegramNotificationService();
+  it('retries a network error up to 3 attempts and warns', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.stubEnv('TELEGRAM_BOT_TOKEN', 'TOKEN');
+      vi.stubEnv('TELEGRAM_CHAT_ID', '123');
+      const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
+      const fetchMock = vi.fn().mockRejectedValue(new Error('fetch failed'));
+      vi.stubGlobal('fetch', fetchMock);
+      const service = new TelegramNotificationService();
 
-    await expect(service.send('x')).resolves.toBeUndefined();
-    expect(warn).toHaveBeenCalled();
+      const pending = service.send('x');
+      await vi.runAllTimersAsync();
+      await pending;
+
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+      expect(warn).toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
-  it('logs a warning on a non-OK response', async () => {
+  it('retries a 5xx response and succeeds', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.stubEnv('TELEGRAM_BOT_TOKEN', 'TOKEN');
+      vi.stubEnv('TELEGRAM_CHAT_ID', '123');
+      const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce({ ok: false, status: 503 })
+        .mockResolvedValueOnce({ ok: true, status: 200 });
+      vi.stubGlobal('fetch', fetchMock);
+      const service = new TelegramNotificationService();
+
+      const pending = service.send('x');
+      await vi.runAllTimersAsync();
+      await pending;
+
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not retry a non-retryable 4xx response', async () => {
     vi.stubEnv('TELEGRAM_BOT_TOKEN', 'TOKEN');
     vi.stubEnv('TELEGRAM_CHAT_ID', '123');
     const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status: 400 }));
+    const fetchMock = vi.fn().mockResolvedValue({ ok: false, status: 400 });
+    vi.stubGlobal('fetch', fetchMock);
     const service = new TelegramNotificationService();
 
     await service.send('x');
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(warn).toHaveBeenCalled();
   });
 });

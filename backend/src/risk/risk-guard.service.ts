@@ -10,7 +10,7 @@ export const MIN_RISK_PCT = new Prisma.Decimal(0.01);
 export const MAX_RISK_PCT = new Prisma.Decimal(2);
 export const KILL_SWITCH_DRAWDOWN_PCT = new Prisma.Decimal(15);
 export const MIN_RR = new Prisma.Decimal(2.5);
-export const FEE_RATE = new Prisma.Decimal(0.002); // 0.2% round-trip exchange fee
+export const FEE_RATE = new Prisma.Decimal(0.003); // 0.2% round-trip fee + 0.1% slippage = 0.3%
 export const DAILY_LOSS_LIMIT_PCT = new Prisma.Decimal(3.5);
 export const MAX_CONSECUTIVE_LOSSES = 3;
 export const DRAWDOWN_REDUCE_PCT = new Prisma.Decimal(5);

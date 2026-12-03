@@ -25,6 +25,11 @@ export type EnrichedPosition = Position & {
   unrealizedPnlPct: string;
 };
 
+export interface WatchedPair {
+  symbol: string;
+  price: number;
+}
+
 const MIN_HOLDING_VALUE_USDT = 1;
 const PRICE_TIMEOUT_MS = 3000;
 const CACHE_TTL_MS = 15_000;
@@ -73,24 +78,28 @@ export class DashboardService {
   }
 
   private async computeBreakdown(): Promise<BalanceBreakdown> {
-    try {
-      const [account, positions] = await Promise.all([
-        this.prisma.exchangeAccount.findFirst({ where: { isActive: true } }),
-        this.prisma.position.findMany({ where: { status: 'OPEN' }, orderBy: { openedAt: 'desc' } }),
-      ]);
-      const balance = Number(account?.balance ?? 0);
-      const broker = this.broker;
-      const holdings: Holding[] = [];
+    const account = await this.prisma.exchangeAccount.findFirst({ where: { isActive: true } });
+    const balance = Number(account?.balance ?? 0);
+    const holdings: Holding[] = [];
 
+    try {
+      const positions = await this.prisma.position.findMany({
+        where: { status: 'OPEN' },
+        orderBy: { openedAt: 'desc' },
+      });
+      const broker = this.broker;
       if (broker && positions.length > 0) {
-        const prices = await Promise.allSettled(
-          positions.map((p) => withTimeout(broker.getTicker24h(p.symbol), PRICE_TIMEOUT_MS)),
+        // Each price is fetched independently: an unknown/test token (no *USDT pair)
+        // resolves to null and is skipped, never crashing the whole balance request.
+        const prices = await Promise.all(
+          positions.map((p) =>
+            withTimeout(broker.getTickerPrice(p.symbol), PRICE_TIMEOUT_MS).catch(() => null),
+          ),
         );
         positions.forEach((position, index) => {
-          const result = prices[index];
-          if (result.status !== 'fulfilled') return;
+          const price = prices[index];
+          if (price == null || !Number.isFinite(price) || price <= 0) return;
           const amount = Number(position.quantity);
-          const price = result.value.lastPrice;
           const valueUsdt = amount * price;
           if (valueUsdt > MIN_HOLDING_VALUE_USDT) {
             holdings.push({
@@ -103,14 +112,33 @@ export class DashboardService {
           }
         });
       }
-
-      // Free cash is derived from the equity so that free + holdings = capital, to the cent.
-      const holdingsTotal = holdings.reduce((sum, h) => sum + Number(h.valueUsdt), 0);
-      const free = Math.max(0, Math.round((balance - holdingsTotal) * 100) / 100);
-      return { freeUsdt: free.toFixed(2), holdings };
     } catch {
-      return { freeUsdt: '0.00', holdings: [] };
+      // a broken token or broker hiccup must not zero the whole account balance
     }
+
+    // Free cash is derived from the equity so that free + holdings = capital, to the cent.
+    const holdingsTotal = holdings.reduce((sum, h) => sum + Number(h.valueUsdt), 0);
+    const free = Math.max(0, Math.round((balance - holdingsTotal) * 100) / 100);
+    return { freeUsdt: free.toFixed(2), holdings };
+  }
+
+  async getWatchedPairs(symbols: string[]): Promise<WatchedPair[]> {
+    const broker = this.broker;
+    if (!broker) return symbols.map((symbol) => ({ symbol, price: 0 }));
+    return Promise.all(
+      symbols.map(async (symbol) => {
+        const tickerPrice = await withTimeout(broker.getTickerPrice(symbol), PRICE_TIMEOUT_MS).catch(
+          () => null,
+        );
+        if (tickerPrice != null) return { symbol, price: tickerPrice };
+        try {
+          const candles = await broker.getCandles(symbol, '1h', 1);
+          return { symbol, price: candles.length > 0 ? candles[0].close : 0 };
+        } catch {
+          return { symbol, price: 0 };
+        }
+      }),
+    );
   }
 
   async getOpenPositions(): Promise<EnrichedPosition[]> {

@@ -205,6 +205,31 @@ describe('BinanceConnector.market data', () => {
     });
   });
 
+  it('falls back to public klines when the client returns fewer candles than requested', async () => {
+    const uiklines = vi.fn().mockResolvedValue([]);
+    const client = { uiklines } as unknown as Spot;
+    const connector = makeConnector({}, client);
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => [
+        [1700000000000, '100', '110', '120', '105', '50', 1700003600000],
+        [1700003600000, '105', '115', '125', '110', '60', 1700007200000],
+      ],
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    try {
+      const candles = await connector.getCandles('BTCUSDT', '1h', 1000);
+      expect(fetchMock).toHaveBeenCalledWith(
+        'https://api.binance.com/api/v3/klines?symbol=BTCUSDT&interval=1h&limit=1000',
+      );
+      expect(candles).toHaveLength(2);
+      expect(candles[0]).toMatchObject({ symbol: 'BTCUSDT', open: 100, close: 105 });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('maps account balances and filters by asset', async () => {
     const accountInformation = vi.fn().mockResolvedValue({
       balances: [

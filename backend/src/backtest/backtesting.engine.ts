@@ -3,14 +3,29 @@ import { Prisma } from '@prisma/client';
 import { BinanceConnector } from '../broker/binance.connector.js';
 import { PrismaService } from '../database/prisma.service.js';
 import { breakevenStop, RiskGuardService } from '../risk/risk-guard.service.js';
-import { adxSeries, atrSeries, CandleLike, emaSeries, rsiSeries } from '../agents/technical.js';
-import { MAX_TAKE_PROFIT_PCT, RSI_OVERBOUGHT } from '../agents/quant-analyst.agent.js';
+import { adxSeries, atrSeries, bollingerBands, CandleLike, emaSeries, rsiSeries } from '../agents/technical.js';
+import { ADX_RANGE_MAX, isFallingKnife, MAX_TAKE_PROFIT_PCT, RSI_OVERBOUGHT, RSI_RANGE_OVERSOLD } from '../agents/quant-analyst.agent.js';
 
 const FEE_PER_SIDE = 0.001; // 0.1% taker fee per side
-const SLIPPAGE = 0.0005; // 0.05% slippage
+const SLIPPAGE = 0.0005; // 0.05% slippage per side
+const TOTAL_COST_PER_ROUND = 0.003; // 0.2% fees + 0.1% slippage = 0.3% round-trip buffer
 const DAILY_LOSS_PCT = 3.5;
 const RR_MIN = 2.5;
-const ROUND_TRIP_FEE = 0.002; // 0.2% for the R:R check
+const OOS_SPLIT = 0.7; // first 70% in-sample, last 30% out-of-sample
+const OOS_MIN_PROFIT_FACTOR = 1.2;
+const CANDLE_TARGET = 1000;
+const INTERVAL_MS: Record<string, number> = {
+  '1m': 60_000,
+  '5m': 300_000,
+  '15m': 900_000,
+  '1h': 3_600_000,
+  '4h': 14_400_000,
+  '1d': 86_400_000,
+};
+
+function intervalMs(interval: string): number {
+  return INTERVAL_MS[interval] ?? 3_600_000;
+}
 
 export interface StrategyParams {
   emaFast: number;
@@ -63,13 +78,21 @@ export interface BacktestTrade {
   pnlPct: number;
 }
 
-export interface BacktestMetrics {
+export interface SplitMetrics {
   tradeCount: number;
   winRate: number;
   profitFactor: number;
   maxDrawdownPct: number;
   netProfit: number;
+  sharpeRatio: number;
+  expectancy: number;
+}
+
+export interface BacktestMetrics extends SplitMetrics {
   finalBalance: number;
+  inSample: SplitMetrics;
+  outOfSample: SplitMetrics;
+  passedOutOfSample: boolean;
 }
 
 interface OpenPosition {
@@ -88,12 +111,28 @@ export function shouldBlockDay(dayPnl: number, dayStartBalance: number): boolean
   return dayStartBalance > 0 && dayPnl <= -dayStartBalance * (DAILY_LOSS_PCT / 100);
 }
 
-export function runBacktest(
+/** RANGE mean-reversion trigger: sideways market, oversold, price at the lower Bollinger band. */
+export function shouldEnterRange(adx: number, rsi: number, close: number, lowerBand: number): boolean {
+  return (
+    adx < ADX_RANGE_MAX &&
+    rsi <= RSI_RANGE_OVERSOLD &&
+    lowerBand > 0 &&
+    close <= lowerBand * 1.02
+  );
+}
+
+interface CoreResult {
+  trades: BacktestTrade[];
+  finalBalance: number;
+  maxDrawdownPct: number;
+}
+
+function runBacktestCore(
   candles: CandleLike[],
   params: StrategyParams,
   initialBalance: number,
   riskGuard: RiskGuardService,
-): { trades: BacktestTrade[]; metrics: BacktestMetrics } {
+): CoreResult {
   const trades: BacktestTrade[] = [];
   let balance = initialBalance;
   let peak = initialBalance;
@@ -106,6 +145,7 @@ export function runBacktest(
   const atr = atrSeries(candles, 14);
   const adx = adxSeries(candles, 14);
   const rsi = rsiSeries(closes, 14);
+  const bb = bollingerBands(closes, 20, 2);
   const startIndex = Math.max(params.emaFast, params.emaSlow, 15);
 
   let currentDay = dayOf(candles[0]?.openTime);
@@ -174,22 +214,47 @@ export function runBacktest(
     }
 
     if (!open && !closedThisBar && !dayBlocked) {
-      const side: 'LONG' | 'SHORT' | null =
-        emaFast[i] > emaSlow[i] ? 'LONG' : emaFast[i] < emaSlow[i] ? 'SHORT' : null;
+      let entered = false;
 
-      if (side && adx[i] > params.minAdx && atr[i] > 0 && rsi[i] <= RSI_OVERBOUGHT) {
-        const entry = side === 'LONG' ? candle.close * (1 + SLIPPAGE) : candle.close * (1 - SLIPPAGE);
-        const stop = side === 'LONG' ? entry - params.stopAtr * atr[i] : entry + params.stopAtr * atr[i];
-        const rawTake = side === 'LONG' ? entry + params.takeAtr * atr[i] : entry - params.takeAtr * atr[i];
-        // Match the live bot: a spot LONG target never exceeds +6% from the entry.
-        const take = side === 'LONG' ? Math.min(rawTake, entry * (1 + MAX_TAKE_PROFIT_PCT)) : rawTake;
-        const risk = Math.abs(entry - stop);
-        const netReward = Math.abs(take - entry) - entry * ROUND_TRIP_FEE;
-        if (risk > 0 && netReward / risk >= RR_MIN) {
-          const qty = (balance * (params.riskPct / 100)) / risk;
-          const riskPctActual = (risk * qty * 100) / balance;
-          if (riskGuard.isRiskInCorridor(riskPctActual)) {
-            open = { side, entry, stop, take, qty };
+      // RANGE: mean-reversion LONG on an oversold bounce off the lower Bollinger band.
+      if (shouldEnterRange(adx[i], rsi[i], candle.close, bb.lower[i]) && atr[i] > 0) {
+        const close24hAgo = i >= 24 ? closes[i - 24] : null;
+        if (!isFallingKnife(candle.close, close24hAgo, candle.open)) {
+          const entry = candle.close * (1 + SLIPPAGE);
+          const stop = entry - params.stopAtr * atr[i];
+          const target = Math.min(bb.middle[i], entry * (1 + MAX_TAKE_PROFIT_PCT));
+          const risk = entry - stop;
+          const netReward = target - entry - entry * TOTAL_COST_PER_ROUND;
+          if (risk > 0 && target > entry && netReward / risk >= RR_MIN) {
+            const qty = (balance * (params.riskPct / 100)) / risk;
+            const riskPctActual = (risk * qty * 100) / balance;
+            if (riskGuard.isRiskInCorridor(riskPctActual)) {
+              open = { side: 'LONG', entry, stop, take: target, qty };
+              entered = true;
+            }
+          }
+        }
+      }
+
+      // TREND: momentum entry on an EMA cross.
+      if (!entered) {
+        const side: 'LONG' | 'SHORT' | null =
+          emaFast[i] > emaSlow[i] ? 'LONG' : emaFast[i] < emaSlow[i] ? 'SHORT' : null;
+
+        if (side && adx[i] > params.minAdx && atr[i] > 0 && rsi[i] <= RSI_OVERBOUGHT) {
+          const entry = side === 'LONG' ? candle.close * (1 + SLIPPAGE) : candle.close * (1 - SLIPPAGE);
+          const stop = side === 'LONG' ? entry - params.stopAtr * atr[i] : entry + params.stopAtr * atr[i];
+          const rawTake = side === 'LONG' ? entry + params.takeAtr * atr[i] : entry - params.takeAtr * atr[i];
+          // Match the live bot: a spot LONG target never exceeds +6% from the entry.
+          const take = side === 'LONG' ? Math.min(rawTake, entry * (1 + MAX_TAKE_PROFIT_PCT)) : rawTake;
+          const risk = Math.abs(entry - stop);
+          const netReward = Math.abs(take - entry) - entry * TOTAL_COST_PER_ROUND;
+          if (risk > 0 && netReward / risk >= RR_MIN) {
+            const qty = (balance * (params.riskPct / 100)) / risk;
+            const riskPctActual = (risk * qty * 100) / balance;
+            if (riskGuard.isRiskInCorridor(riskPctActual)) {
+              open = { side, entry, stop, take, qty };
+            }
           }
         }
       }
@@ -201,21 +266,65 @@ export function runBacktest(
     closeAt(open, last.close);
   }
 
+  return { trades, finalBalance: balance, maxDrawdownPct };
+}
+
+export function computeMetrics(
+  trades: BacktestTrade[],
+  finalBalance: number,
+  initialBalance: number,
+  maxDrawdownPct: number,
+): SplitMetrics {
   const wins = trades.filter((t) => t.pnl > 0);
   const losses = trades.filter((t) => t.pnl <= 0);
   const grossProfit = wins.reduce((sum, t) => sum + t.pnl, 0);
   const grossLoss = Math.abs(losses.reduce((sum, t) => sum + t.pnl, 0));
+  const tradeCount = trades.length;
+  const netProfit = finalBalance - initialBalance;
+  const winRate = tradeCount > 0 ? wins.length / tradeCount : 0;
+  const profitFactor = grossLoss > 0 ? grossProfit / grossLoss : tradeCount > 0 ? grossProfit : 0;
+  const expectancy = tradeCount > 0 ? netProfit / tradeCount : 0;
 
-  const metrics: BacktestMetrics = {
-    tradeCount: trades.length,
-    winRate: trades.length > 0 ? wins.length / trades.length : 0,
-    profitFactor: grossLoss > 0 ? grossProfit / grossLoss : trades.length > 0 ? grossProfit : 0,
-    maxDrawdownPct,
-    netProfit: balance - initialBalance,
-    finalBalance: balance,
+  let sharpeRatio = 0;
+  if (tradeCount > 1) {
+    const mean = netProfit / tradeCount;
+    const variance = trades.reduce((sum, t) => sum + (t.pnl - mean) ** 2, 0) / tradeCount;
+    const std = Math.sqrt(variance);
+    sharpeRatio = std > 0 ? (mean / std) * Math.sqrt(tradeCount) : 0;
+  }
+
+  return { tradeCount, winRate, profitFactor, maxDrawdownPct, netProfit, sharpeRatio, expectancy };
+}
+
+
+export function runBacktest(
+  candles: CandleLike[],
+  params: StrategyParams,
+  initialBalance: number,
+  riskGuard: RiskGuardService,
+): { trades: BacktestTrade[]; metrics: BacktestMetrics } {
+  const full = runBacktestCore(candles, params, initialBalance, riskGuard);
+  const metrics = computeMetrics(full.trades, full.finalBalance, initialBalance, full.maxDrawdownPct);
+
+  const splitIndex = Math.floor(candles.length * OOS_SPLIT);
+  const inSample = runBacktestCore(candles.slice(0, splitIndex), params, initialBalance, riskGuard);
+  const outSample = runBacktestCore(candles.slice(splitIndex), params, initialBalance, riskGuard);
+  const inSampleMetrics = computeMetrics(inSample.trades, inSample.finalBalance, initialBalance, inSample.maxDrawdownPct);
+  const outSampleMetrics = computeMetrics(outSample.trades, outSample.finalBalance, initialBalance, outSample.maxDrawdownPct);
+
+  const passedOutOfSample =
+    outSampleMetrics.profitFactor >= OOS_MIN_PROFIT_FACTOR && outSampleMetrics.expectancy > 0;
+
+  return {
+    trades: full.trades,
+    metrics: {
+      ...metrics,
+      finalBalance: full.finalBalance,
+      inSample: inSampleMetrics,
+      outOfSample: outSampleMetrics,
+      passedOutOfSample,
+    },
   };
-
-  return { trades, metrics };
 }
 
 @Injectable()
@@ -225,6 +334,52 @@ export class BacktestingEngine {
     private readonly riskGuard: RiskGuardService,
     private readonly broker: BinanceConnector,
   ) {}
+
+  // Load candles from the DB cache, or backfill the last 1000 klines when it is short/stale.
+  private async loadCandles(symbol: string, interval: string): Promise<CandleLike[]> {
+    const existing = await this.prisma.candle.findMany({
+      where: { symbol, interval },
+      orderBy: { openTime: 'asc' },
+      take: CANDLE_TARGET,
+    });
+    const last = existing[existing.length - 1];
+    const fresh =
+      existing.length >= CANDLE_TARGET &&
+      last != null &&
+      Date.now() - last.openTime.getTime() < intervalMs(interval) * 2;
+
+    if (fresh) {
+      return existing.map((c) => ({
+        open: c.open,
+        high: c.high,
+        low: c.low,
+        close: c.close,
+        volume: c.volume,
+        openTime: c.openTime.getTime(),
+      }));
+    }
+
+    const candles = await this.broker.getCandles(symbol, interval, CANDLE_TARGET);
+    try {
+      await this.prisma.candle.createMany({
+        data: candles.map((c) => ({
+          symbol,
+          interval,
+          openTime: new Date(c.openTime),
+          open: c.open,
+          high: c.high,
+          low: c.low,
+          close: c.close,
+          volume: c.volume,
+          closeTime: new Date(c.closeTime),
+        })),
+        skipDuplicates: true,
+      });
+    } catch {
+      // a cache write failure must not block the test
+    }
+    return candles;
+  }
 
   async run(params: BacktestParams): Promise<BacktestMetrics> {
     const symbol = params.symbol;
@@ -244,7 +399,7 @@ export class BacktestingEngine {
 
     let candles: CandleLike[];
     try {
-      candles = await this.broker.getCandles(symbol, interval, 1000);
+      candles = await this.loadCandles(symbol, interval);
     } catch (error) {
       throw new BadGatewayException(
         `Не удалось загрузить исторические свечи ${symbol} ${interval}: ${error instanceof Error ? error.message : String(error)}`,
@@ -279,7 +434,12 @@ export class BacktestingEngine {
         results: {
           netProfit: metrics.netProfit,
           profitFactor: metrics.profitFactor,
-        } as Prisma.InputJsonValue,
+          sharpeRatio: metrics.sharpeRatio,
+          expectancy: metrics.expectancy,
+          passedOutOfSample: metrics.passedOutOfSample,
+          inSample: metrics.inSample,
+          outOfSample: metrics.outOfSample,
+        } as unknown as Prisma.InputJsonValue,
       },
     });
     return metrics;

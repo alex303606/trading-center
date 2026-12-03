@@ -1,8 +1,12 @@
 import type { LlmClient } from './llm.client.js';
 import {
+  applyFallingKnifeFilter,
+  applyRangeFilter,
   applyRegimeFilter,
   applyRsiFilter,
   computeRegime,
+  detectMarketRegime,
+  isFallingKnife,
   QuantAnalystAgent,
   normalizeQuantReport,
 } from './quant-analyst.agent.js';
@@ -150,6 +154,33 @@ describe('QuantAnalystAgent regime filter', () => {
     expect(filtered.action).toBe('HOLD');
   });
 
+  it('blocks LONG when the 4h trend is UNKNOWN (too few candles to aggregate)', () => {
+    const tooFew: CandleLike[] = Array.from({ length: 3 }, (_, i) => ({
+      open: 100 + i,
+      high: 102 + i,
+      low: 99 + i,
+      close: 101 + i,
+    }));
+    const regime = computeRegime(tooFew); // 3 candles → cannot build a 4h series
+    expect(regime.trend4h).toBe('UNKNOWN');
+    expect(regime.blocksLong).toBe(true);
+
+    const filtered = applyRegimeFilter(report, regime);
+    expect(filtered.action).toBe('HOLD');
+  });
+
+  it('derives the 4h trend from the 1h candles when no 4h series is supplied', () => {
+    const trending: CandleLike[] = Array.from({ length: 60 }, (_, i) => ({
+      open: 100 + i,
+      high: 102 + i,
+      low: 99 + i,
+      close: 101 + i,
+    }));
+    const regime = computeRegime(trending); // no candles4h → aggregated from 1h
+    expect(regime.trend4h).toBe('UP');
+    expect(regime.blocksLong).toBe(false);
+  });
+
   it('keeps LONG when the trend is strong and the 4h is above EMA50', () => {
     const trending: CandleLike[] = Array.from({ length: 60 }, (_, i) => ({
       open: 100 + i,
@@ -192,7 +223,15 @@ describe('QuantAnalystAgent.analyze', () => {
       volume: 1,
     }));
 
-    const report = await agent.analyze('BTCUSDT', candles);
+    const rising4h: CandleLike[] = Array.from({ length: 60 }, (_, i) => ({
+      open: 100 + i,
+      high: 101 + i,
+      low: 99 + i,
+      close: 100.5 + i,
+      volume: 1,
+    }));
+
+    const report = await agent.analyze('BTCUSDT', candles, rising4h);
 
     expect(report.action).toBe('HOLD'); // pure uptrend → RSI 100 > 68
     expect(report.reasoning).toContain('Перекупленность');
@@ -207,5 +246,63 @@ describe('QuantAnalystAgent.analyze', () => {
     expect(userPayload.metrics).toHaveProperty('ema50');
     expect(userPayload.metrics).toHaveProperty('rsi14');
     expect(userPayload.metrics).toHaveProperty('atr14');
+  });
+});
+
+describe('detectMarketRegime', () => {
+  it('returns RANGE when ADX < 20 and TREND otherwise', () => {
+    expect(detectMarketRegime(19)).toBe('RANGE');
+    expect(detectMarketRegime(20)).toBe('TREND');
+    expect(detectMarketRegime(22)).toBe('TREND');
+  });
+});
+
+describe('applyRangeFilter', () => {
+  const long = { action: 'LONG' as const, entryPrice: 100, stopLoss: 99, takeProfit: 103, confidence: 0.8, reasoning: 'x' };
+
+  it('holds a LONG in RANGE when RSI is not oversold', () => {
+    expect(applyRangeFilter(long, 'RANGE', 50, 100, 98).action).toBe('HOLD');
+  });
+
+  it('keeps a LONG in RANGE when RSI <= 35 and the close sits near the lower band', () => {
+    expect(applyRangeFilter(long, 'RANGE', 30, 98.5, 98).action).toBe('LONG');
+  });
+
+  it('does nothing in TREND mode', () => {
+    expect(applyRangeFilter(long, 'TREND', 70, 100, 98).action).toBe('LONG');
+  });
+});
+
+describe('isFallingKnife', () => {
+  it('detects a >4% 24h drop even with a green candle', () => {
+    expect(isFallingKnife(95, 100, 96)).toBe(true);
+  });
+
+  it('detects a red candle without a reversal', () => {
+    expect(isFallingKnife(100, 100, 101)).toBe(true);
+  });
+
+  it('allows a green reversal candle without a big 24h drop', () => {
+    expect(isFallingKnife(98, 100, 97)).toBe(false);
+  });
+
+  it('allows a green candle when there is no 24h history', () => {
+    expect(isFallingKnife(98, null, 97)).toBe(false);
+  });
+});
+
+describe('applyFallingKnifeFilter', () => {
+  const long = { action: 'LONG' as const, entryPrice: 100, stopLoss: 99, takeProfit: 103, confidence: 0.8, reasoning: 'x' };
+
+  it('holds a RANGE LONG that is a falling knife', () => {
+    expect(applyFallingKnifeFilter(long, 'RANGE', 95, 96, 100).action).toBe('HOLD');
+  });
+
+  it('keeps a RANGE LONG on a reversal candle', () => {
+    expect(applyFallingKnifeFilter(long, 'RANGE', 98, 97, 100).action).toBe('LONG');
+  });
+
+  it('does nothing in TREND mode', () => {
+    expect(applyFallingKnifeFilter(long, 'TREND', 95, 96, 100).action).toBe('LONG');
   });
 });

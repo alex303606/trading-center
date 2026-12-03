@@ -54,6 +54,31 @@ export function computeRsi(values: number[], period = 14): number {
   return rsiSeries(values, period)[values.length - 1];
 }
 
+export interface BollingerBands {
+  upper: number[];
+  middle: number[];
+  lower: number[];
+}
+
+export function bollingerBands(values: number[], period = 20, mult = 2): BollingerBands {
+  const n = values.length;
+  const upper: number[] = Array.from({ length: n }, () => 0);
+  const middle: number[] = Array.from({ length: n }, () => 0);
+  const lower: number[] = Array.from({ length: n }, () => 0);
+  for (let i = period - 1; i < n; i++) {
+    let sum = 0;
+    for (let j = i - period + 1; j <= i; j++) sum += values[j];
+    const mean = sum / period;
+    let variance = 0;
+    for (let j = i - period + 1; j <= i; j++) variance += (values[j] - mean) ** 2;
+    const std = Math.sqrt(variance / period);
+    middle[i] = mean;
+    upper[i] = mean + mult * std;
+    lower[i] = mean - mult * std;
+  }
+  return { upper, middle, lower };
+}
+
 export function atrSeries(candles: CandleLike[], period = 14): number[] {
   const n = candles.length;
   const out: number[] = Array.from({ length: n }, () => 0);
@@ -130,4 +155,21 @@ export function adxSeries(candles: CandleLike[], period = 14): number[] {
 export function computeAdx(candles: CandleLike[], period = 14): number {
   const series = adxSeries(candles, period);
   return series.length > 0 ? series[series.length - 1] : 0;
+}
+
+/** Roll a lower timeframe up into a higher one (e.g. 1h → 4h). */
+export function aggregateCandles(candles: CandleLike[], groupSize: number): CandleLike[] {
+  const out: CandleLike[] = [];
+  for (let i = 0; i + groupSize <= candles.length; i += groupSize) {
+    const group = candles.slice(i, i + groupSize);
+    out.push({
+      open: group[0].open,
+      high: Math.max(...group.map((c) => c.high)),
+      low: Math.min(...group.map((c) => c.low)),
+      close: group[group.length - 1].close,
+      volume: group.reduce((sum, c) => sum + (c.volume ?? 0), 0),
+      openTime: group[0].openTime,
+    });
+  }
+  return out;
 }

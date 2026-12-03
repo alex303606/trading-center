@@ -25,6 +25,8 @@ const makeBroker = (prices: Record<string, number>) => ({
     if (price == null) throw new Error('no pair');
     return { symbol, quoteVolume: 0, lastPrice: price };
   }),
+  getTickerPrice: vi.fn().mockImplementation(async (symbol: string) => prices[symbol] ?? null),
+  getCandles: vi.fn().mockResolvedValue([{ open: 1, high: 1, low: 1, close: 0, volume: 1, openTime: 0, closeTime: 0 }]),
 });
 
 const makeBreakdownService = (
@@ -70,7 +72,7 @@ describe('DashboardService.getBalanceBreakdown', () => {
       { asset: 'ETH', amount: '9.5', priceUsdt: '1000.00', valueUsdt: '9500.00', sharePct: '95.0' },
     ]);
     expect(breakdown.freeUsdt).toBe('500.00');
-    expect(broker.getTicker24h).toHaveBeenCalledTimes(1);
+    expect(broker.getTickerPrice).toHaveBeenCalledTimes(1);
   });
 
   it('keeps free cash + holdings equal to account capital', async () => {
@@ -110,6 +112,16 @@ describe('DashboardService.getBalanceBreakdown', () => {
 
     expect(breakdown.holdings).toEqual([]);
     expect(breakdown.freeUsdt).toBe('100.00');
+  });
+
+  it('keeps the account balance when the positions query fails', async () => {
+    const { service, prisma } = makeBreakdownService([], {}, '1000');
+    prisma.position.findMany.mockRejectedValue(new Error('db down'));
+
+    const breakdown = await service.getBalanceBreakdown();
+
+    expect(breakdown.freeUsdt).toBe('1000.00');
+    expect(breakdown.holdings).toEqual([]);
   });
 
   it('caches the breakdown for 15 seconds', async () => {
@@ -245,5 +257,21 @@ describe('DashboardService.closePositionManually', () => {
     const service = new DashboardService(prisma as unknown as PrismaService);
 
     await expect(service.closePositionManually('p1')).rejects.toThrow('Биржа недоступна');
+  });
+});
+
+describe('DashboardService.getWatchedPairs', () => {
+  it('returns the ticker price and falls back to the last candle', async () => {
+    const { service, broker } = makePositionsService([], { BTCUSDT: 60788.5 });
+    broker.getCandles.mockResolvedValue([
+      { open: 1, high: 1, low: 1, close: 55, volume: 1, openTime: 0, closeTime: 0 },
+    ]);
+
+    const pairs = await service.getWatchedPairs(['BTCUSDT', 'ETHUSDT']);
+
+    expect(pairs).toEqual([
+      { symbol: 'BTCUSDT', price: 60788.5 },
+      { symbol: 'ETHUSDT', price: 55 },
+    ]);
   });
 });

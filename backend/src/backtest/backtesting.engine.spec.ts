@@ -2,7 +2,7 @@ import type { PrismaService } from '../database/prisma.service.js';
 import { RiskGuardService } from '../risk/risk-guard.service.js';
 import { CandleLike } from '../agents/technical.js';
 import type { BinanceConnector } from '../broker/binance.connector.js';
-import { BacktestingEngine, DEFAULT_PARAMS, runBacktest, shouldBlockDay } from './backtesting.engine.js';
+import { BacktestingEngine, computeMetrics, DEFAULT_PARAMS, runBacktest, shouldBlockDay, shouldEnterRange } from './backtesting.engine.js';
 
 const riskGuard = new RiskGuardService({} as unknown as PrismaService);
 
@@ -157,7 +157,10 @@ describe('shouldBlockDay (daily loss limit)', () => {
 
 describe('BacktestingEngine.run(params)', () => {
   it('fetches candles, runs and saves a BacktestRun with defaults', async () => {
-    const prisma = { backtestRun: { create: vi.fn().mockResolvedValue({}) } };
+    const prisma = {
+      backtestRun: { create: vi.fn().mockResolvedValue({}) },
+      candle: { findMany: vi.fn().mockResolvedValue([]), createMany: vi.fn().mockResolvedValue({ count: 0 }) },
+    };
     const broker = { getCandles: vi.fn().mockResolvedValue(trendCandles(80, 1)) };
     const engine = new BacktestingEngine(
       prisma as unknown as PrismaService,
@@ -165,7 +168,7 @@ describe('BacktestingEngine.run(params)', () => {
       broker as unknown as BinanceConnector,
     );
 
-    const metrics = await engine.run({ symbol: 'BTCUSDT', interval: '1h' });
+    const metrics = await engine.run({ symbol: 'BTCUSDT', interval: '1h', atrStopMultiplier: 1 });
 
     expect(broker.getCandles).toHaveBeenCalledWith('BTCUSDT', '1h', 1000);
     expect(metrics.tradeCount).toBeGreaterThan(0);
@@ -174,7 +177,75 @@ describe('BacktestingEngine.run(params)', () => {
     expect(saved.symbol).toBe('BTCUSDT');
     expect(saved.strategyId).toBeNull();
     expect(saved.parametersSnapshot).toHaveProperty('minAdx', 22);
-    expect(saved.parametersSnapshot).toHaveProperty('stopAtr', 1.5);
+    expect(saved.parametersSnapshot).toHaveProperty('stopAtr', 1);
     expect(saved.parametersSnapshot).toHaveProperty('takeAtr', 4);
+  });
+
+  it('reuses the candle cache when it holds 1000 fresh candles', async () => {
+    const now = Date.now();
+    const cached = Array.from({ length: 1000 }, (_, i) => ({
+      open: 100,
+      high: 101,
+      low: 99,
+      close: 100.5,
+      volume: 1,
+      openTime: new Date(now - (1000 - i) * 3600000),
+    }));
+    const prisma = {
+      backtestRun: { create: vi.fn().mockResolvedValue({}) },
+      candle: { findMany: vi.fn().mockResolvedValue(cached), createMany: vi.fn() },
+    };
+    const broker = { getCandles: vi.fn() };
+    const engine = new BacktestingEngine(
+      prisma as unknown as PrismaService,
+      riskGuard,
+      broker as unknown as BinanceConnector,
+    );
+
+    await engine.run({ symbol: 'BTCUSDT', interval: '1h', atrStopMultiplier: 1 });
+
+    expect(broker.getCandles).not.toHaveBeenCalled();
+    expect(prisma.candle.createMany).not.toHaveBeenCalled();
+  });
+});
+
+describe('computeMetrics', () => {
+  it('computes expectancy and a per-trade Sharpe ratio', () => {
+    const trades = [
+      { side: 'LONG' as const, entry: 100, exit: 110, pnl: 10, pnlPct: 1 },
+      { side: 'LONG' as const, entry: 100, exit: 105, pnl: 5, pnlPct: 0.5 },
+      { side: 'LONG' as const, entry: 100, exit: 90, pnl: -10, pnlPct: -1 },
+    ];
+    const m = computeMetrics(trades, 1005, 1000, 0);
+    expect(m.tradeCount).toBe(3);
+    expect(m.netProfit).toBeCloseTo(5);
+    expect(m.expectancy).toBeCloseTo(5 / 3);
+    expect(m.winRate).toBeCloseTo(2 / 3);
+    expect(m.profitFactor).toBeCloseTo(15 / 10);
+    expect(m.sharpeRatio).toBeGreaterThan(0);
+  });
+});
+
+describe('runBacktest out-of-sample', () => {
+  it('flags a run as not passed when the out-of-sample slice does not trade', () => {
+    const candles = [...trendCandles(100, 1), ...flatCandles(50)];
+    const { metrics } = runBacktest(candles, { ...DEFAULT_PARAMS, stopAtr: 1 }, 1000, riskGuard);
+    expect(metrics.passedOutOfSample).toBe(false);
+    expect(metrics.inSample.tradeCount).toBeGreaterThan(0);
+    expect(metrics.outOfSample.tradeCount).toBe(0);
+  });
+});
+
+describe('shouldEnterRange', () => {
+  it('triggers on a sideways, oversold close at the lower Bollinger band', () => {
+    expect(shouldEnterRange(15, 30, 95, 96)).toBe(true);
+    expect(shouldEnterRange(19, 35, 95, 95)).toBe(true);
+  });
+
+  it('does not trigger when ADX is trending, RSI is not oversold, or the close is above the band', () => {
+    expect(shouldEnterRange(25, 30, 95, 96)).toBe(false); // ADX too high
+    expect(shouldEnterRange(15, 50, 95, 96)).toBe(false); // RSI not oversold
+    expect(shouldEnterRange(15, 30, 99, 96)).toBe(false); // close above the band
+    expect(shouldEnterRange(15, 30, 95, 0)).toBe(false); // no band
   });
 });

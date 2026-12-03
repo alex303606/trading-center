@@ -79,19 +79,25 @@ describe('PortfolioOrchestratorAgent.decide', () => {
     news.hasVeto.mockResolvedValue(false);
     prisma.position.findFirst.mockResolvedValue(null);
     prisma.exchangeAccount.findUnique.mockResolvedValue({ balance: new Prisma.Decimal(1000) });
-    prisma.agentLesson.findMany.mockResolvedValue([
-      { lesson: 'Не входить в боковик', severity: 'WARNING', symbol: 'BTCUSDT' },
-      { lesson: 'Держать стоп строго', severity: 'CRITICAL', symbol: null },
-    ]);
+    prisma.agentLesson.findMany
+      .mockResolvedValueOnce([{ lesson: 'Не входить в боковик', severity: 'WARNING', symbol: 'BTCUSDT' }])
+      .mockResolvedValueOnce([{ lesson: 'Держать стоп строго', severity: 'CRITICAL', symbol: null }]);
     llm.completeJson.mockResolvedValue({ action: 'HOLD', entryPrice: 0, stopLoss: 0, takeProfit: 0, confidence: 0.2, reasoning: 'wait' });
 
     await agent.decide({ accountId: 'acc1', symbol: 'BTCUSDT', candles: CANDLES });
 
     const userPayload = JSON.parse(llm.completeJson.mock.calls[0][1][1].content);
-    expect(userPayload.lessons).toHaveLength(2);
-    expect(userPayload.lessons[0].lesson).toBe('Не входить в боковик');
-    expect(prisma.agentLesson.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { isActive: true, OR: [{ symbol: 'BTCUSDT' }, { symbol: null }] }, take: 7 }),
+    const lessons = userPayload['HISTORICAL LESSONS & MISTAKES TO AVOID'];
+    expect(lessons).toHaveLength(2);
+    expect(lessons[0].lesson).toBe('Не входить в боковик');
+    expect(lessons[1].lesson).toBe('Держать стоп строго');
+    expect(prisma.agentLesson.findMany).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ where: { isActive: true, symbol: 'BTCUSDT' }, take: 7 }),
+    );
+    expect(prisma.agentLesson.findMany).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ where: { isActive: true, symbol: null }, take: 8 }),
     );
   });
 
@@ -162,18 +168,20 @@ describe('PortfolioOrchestratorAgent.decide', () => {
     expect(telegram.send).toHaveBeenCalledWith(expect.stringContaining('Открыта позиция LONG'));
   });
 
-  it('does not open a second position when one is already open', async () => {
+  it('allows a re-entry when the same symbol already has an open position', async () => {
     const { agent, prisma, llm, quant, news, broker } = makeOrchestrator();
     quant.analyze.mockResolvedValue({ action: 'LONG', entryPrice: 100, stopLoss: 98.5, takeProfit: 103, confidence: 0.8, reasoning: 'breakout' });
     news.hasVeto.mockResolvedValue(false);
     prisma.position.findFirst.mockResolvedValue({ id: 'p1' });
     prisma.exchangeAccount.findUnique.mockResolvedValue({ balance: new Prisma.Decimal(1000) });
     llm.completeJson.mockResolvedValue({ action: 'LONG', entryPrice: 100, stopLoss: 98.5, takeProfit: 103, confidence: 0.8, reasoning: 'breakout' });
+    broker.placeOrder.mockResolvedValue({ orderId: '1', symbol: 'BTCUSDT', status: 'FILLED' });
 
     const decision = await agent.decide({ accountId: 'acc1', symbol: 'BTCUSDT', candles: CANDLES });
 
-    expect(decision.orderPlaced).toBe(false);
-    expect(broker.placeOrder).not.toHaveBeenCalled();
+    expect(decision.orderPlaced).toBe(true);
+    expect(broker.placeOrder).toHaveBeenCalledTimes(1);
+    expect(prisma.position.create).toHaveBeenCalledTimes(1);
   });
 
   it('captures a RiskGuard rejection without throwing', async () => {

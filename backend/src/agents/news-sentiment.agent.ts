@@ -1,7 +1,7 @@
 import { Injectable, Optional } from '@nestjs/common';
 import { Criticality } from '@prisma/client';
 import { PrismaService } from '../database/prisma.service.js';
-import { TelegramNotificationService } from '../notifications/telegram-notification.service.js';
+import { escapeHtml, TelegramNotificationService } from '../notifications/telegram-notification.service.js';
 import { LlmClient } from './llm.client.js';
 
 export interface NewsSentimentResult {
@@ -62,8 +62,8 @@ export class NewsSentimentAgent {
       if (veto) {
         void this.telegram?.send(
           `⚠️ <b>Новостной VETO</b>\n` +
-            `${news.headline}\n` +
-            `Источник: ${news.source}, сентимент: <b>${sentiment.toFixed(2)}</b>.\n` +
+            `${escapeHtml(news.headline)}\n` +
+            `Источник: ${escapeHtml(news.source)}, сентимент: <b>${sentiment.toFixed(2)}</b>.\n` +
             `Торговля заблокирована.`,
         );
       }

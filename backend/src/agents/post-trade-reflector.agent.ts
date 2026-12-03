@@ -1,7 +1,7 @@
 import { Injectable, Optional } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { PrismaService } from '../database/prisma.service.js';
-import { TelegramNotificationService } from '../notifications/telegram-notification.service.js';
+import { escapeHtml, TelegramNotificationService } from '../notifications/telegram-notification.service.js';
 import { LlmClient } from './llm.client.js';
 
 export interface LessonResult {
@@ -39,8 +39,8 @@ export class PostTradeReflectorAgent {
   }
 
   async reflectOnClosedTrades(): Promise<number> {
+    // Reflect on every closed trade — winners and losers — to learn from both.
     const trades = await this.prisma.trade.findMany({
-      where: { netProfit: { lt: 0 } },
       orderBy: { closedAt: 'desc' },
       take: 10,
     });
@@ -83,6 +83,12 @@ export class PostTradeReflectorAgent {
       ]);
       const { lesson, severity, appliesToSymbol } = normalizeLesson(raw);
 
+      // De-duplicate identical rules for the same symbol (or the same general rule).
+      const duplicate = await this.prisma.agentLesson.findFirst({
+        where: { lesson, symbol: appliesToSymbol ? trade.symbol : null },
+      });
+      if (duplicate) continue;
+
       await this.prisma.agentLesson.create({
         data: {
           lesson,
@@ -93,8 +99,8 @@ export class PostTradeReflectorAgent {
       });
       void this.telegram?.send(
         `📚 <b>Новый урок ИИ</b>\n` +
-          `[${severity}] ${lesson}\n` +
-          `Монета: ${appliesToSymbol ? trade.symbol : 'общий рынок'}`,
+          `[${severity}] ${escapeHtml(lesson)}\n` +
+          `Монета: ${escapeHtml(appliesToSymbol ? trade.symbol : 'общий рынок')}`,
       );
       created += 1;
     }
